@@ -138,12 +138,13 @@ type FleetHealthRow struct {
 	Reported ClientMode
 	Intended ClientMode
 	Source   string
-	// Rules: NotApplied or Outlier, with the hashes for an outlier.
+	// Rules: the reason (NotApplied; a snapshot from before Rudolph stopped
+	// comparing Macs' hashes can still say Outlier) and the Mac's own rules
+	// hash.
 	Reason         string
 	RulesReceived  int
 	RulesProcessed int
 	Hash           string
-	ExpectedHash   string
 	// SIP: the flags in hex, such as 0x7f.
 	Flags string
 	// Version.

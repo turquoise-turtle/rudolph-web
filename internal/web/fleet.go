@@ -40,7 +40,7 @@ var fleetCategories = []fleetCategory{
 	{store.FleetCategoryMode, "mode", "Client mode differs",
 		"The client mode the Mac last reported is not the one Rudolph intends for it. A mode change takes one sync to arrive, so this also lists a rollout in progress."},
 	{store.FleetCategoryRules, "rules", "Rules not applied",
-		"The last sync applied fewer rules than it received (NotApplied), or the Mac's rules hash differs from what most Macs with the same rules report (Outlier)."},
+		"The last sync applied fewer rules than it received (NotApplied). The rules hash is the one the Mac reported for its own rules."},
 	{store.FleetCategorySIP, "sip", "SIP reduced",
 		"The Mac reports System Integrity Protection flags other than 0."},
 	{store.FleetCategoryVersion, "version", "Santa out of date",

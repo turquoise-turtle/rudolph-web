@@ -376,7 +376,6 @@ func DecodeFleetHealthRow(item map[string]types.AttributeValue) (store.FleetHeal
 		RulesReceived:          int(r.num("RulesReceived")),
 		RulesProcessed:         int(r.num("RulesProcessed")),
 		Hash:                   r.str("Hash"),
-		ExpectedHash:           r.str("ExpectedHash"),
 		Flags:                  r.str("Flags"),
 		SantaVersion:           r.str("SantaVersion"),
 	}
