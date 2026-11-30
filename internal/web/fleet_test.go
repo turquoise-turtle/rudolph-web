@@ -160,8 +160,8 @@ func fleetStore() *fake.Store {
 			store.FleetCategoryIncomplete: {{MachineID: fleetMacC, Hostname: "half-done", LastSeen: fixedNow.Add(-time.Hour), SyncsWithoutPostflight: 4}},
 			store.FleetCategoryMode: {{MachineID: fleetMacC, Hostname: "wrong-mode", LastSeen: fixedNow, Reported: store.ClientModeMonitor,
 				Intended: store.ClientModeLockdown, Source: "group:pilot"}},
-			store.FleetCategoryRules: {{MachineID: fleetMacD, Hostname: "odd-hash", LastSeen: fixedNow, Reason: "Outlier", RulesReceived: 12,
-				RulesProcessed: 12, Hash: "hash-mine", ExpectedHash: "hash-majority"}},
+			store.FleetCategoryRules: {{MachineID: fleetMacD, Hostname: "short-rules", LastSeen: fixedNow, Reason: "NotApplied", RulesReceived: 12,
+				RulesProcessed: 9, Hash: "hash-mine"}},
 			store.FleetCategorySIP:     {{MachineID: fleetMacE, Hostname: "sip-off", LastSeen: fixedNow, Flags: "0x7f"}},
 			store.FleetCategoryVersion: {{MachineID: fleetMacF, Hostname: "old-santa", LastSeen: fixedNow, SantaVersion: "2026.8.1"}},
 		},
@@ -321,7 +321,7 @@ func TestFleetHealthList_RowsAndDetail(t *testing.T) {
 	for path, want := range map[string][]string{
 		"/fleet/health/incomplete": {"half-done", ">4<"},
 		"/fleet/health/mode":       {"wrong-mode", "MONITOR", "LOCKDOWN", "group:pilot"},
-		"/fleet/health/rules":      {"odd-hash", "Outlier", "hash-mine", "hash-majority"},
+		"/fleet/health/rules":      {"short-rules", "NotApplied", ">12<", ">9<", "hash-mine"},
 		"/fleet/health/sip":        {"sip-off", "0x7f"},
 		"/fleet/health/version":    {"old-santa", "2026.8.1"},
 	} {
@@ -340,6 +340,55 @@ func TestFleetHealthList_RowsAndDetail(t *testing.T) {
 		if code, _ := a.viewerGet(t, bad); code != http.StatusNotFound {
 			t.Errorf("%s: status %d, want 404", bad, code)
 		}
+	}
+}
+
+// Rudolph no longer writes Outlier rows (Santa's rules hash compares one Mac's own syncs, not Macs with each other), so
+// the Rules page has no expected hash column and its description speaks of NotApplied only.
+func TestFleetHealthRules_NotAppliedOnly(t *testing.T) {
+	a := newFleetApp(t, fleetStore(), nil, nil)
+	code, body := a.viewerGet(t, "/fleet/health/rules")
+	if code != http.StatusOK {
+		t.Fatalf("status %d", code)
+	}
+	head := regexp.MustCompile(`(?s)<thead>(.*?)</thead>`).FindStringSubmatch(body)
+	if head == nil {
+		t.Fatal("no table header")
+	}
+	mustContain(t, head[1], ">Reason<", ">Rules received<", ">Rules processed<", ">Rules hash<")
+	mustNotContain(t, head[1], "Hash of most Macs")
+	if n := strings.Count(head[1], "<th "); n != 8 {
+		t.Errorf("%d header cells, want 8: the four common columns, Reason, Rules received, Rules processed and Rules hash", n)
+	}
+	if n := strings.Count(ruleRow(t, body, "short-rules"), "<td"); n != 8 {
+		t.Errorf("%d cells in the row, want 8", n)
+	}
+	for _, w := range []string{"Outlier", "most Macs", "majority"} {
+		if containsFold(body, w) {
+			t.Errorf("the Rules page still mentions %q", w)
+		}
+	}
+	mustContain(t, body, "NotApplied")
+}
+
+// The fleet job's snapshots last up to 3 days, so a row written before Rudolph dropped Outlier can still be read: it shows
+// with its stored reason.
+func TestFleetHealthRules_OldOutlierRowStillRenders(t *testing.T) {
+	s := fake.New()
+	s.SetFleetSnapshot(fake.FleetSnapshot{Summary: fleetSummary(), Health: map[store.FleetCategory][]store.FleetHealthRow{
+		store.FleetCategoryRules: {{MachineID: fleetMacD, Hostname: "old-outlier", LastSeen: fixedNow, Reason: "Outlier", RulesReceived: 12,
+			RulesProcessed: 12, Hash: "hash-mine"}}}})
+	code, body := newFleetApp(t, s, nil, nil).viewerGet(t, "/fleet/health/rules")
+	if code != http.StatusOK {
+		t.Fatalf("status %d", code)
+	}
+	if rows(body) != 1 {
+		t.Errorf("%d rows, want 1", rows(body))
+	}
+	row := ruleRow(t, body, "old-outlier")
+	mustContain(t, row, ">Outlier<", "hash-mine")
+	if n := strings.Count(row, "<td"); n != 8 {
+		t.Errorf("%d cells in the row, want 8", n)
 	}
 }
 

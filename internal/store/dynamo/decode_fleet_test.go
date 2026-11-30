@@ -185,9 +185,16 @@ func TestDecodeFleetHealthRow_EveryCategorysDetail(t *testing.T) {
 			want: store.FleetHealthRow{Reported: store.ClientModeMonitor, Intended: store.ClientModeLockdown, Source: "group:pilot"},
 		},
 		"rules": {
+			it: with(with(with(with(base("Rules", machineA), "Reason", s("NotApplied")), "RulesReceived", n(12)), "RulesProcessed", n(9)),
+				"Hash", s("abc")),
+			want: store.FleetHealthRow{Reason: "NotApplied", RulesReceived: 12, RulesProcessed: 9, Hash: "abc"},
+		},
+		// Rudolph no longer writes Outlier rows or ExpectedHash, but a snapshot from before then lives up to 3 days: the
+		// row still decodes, keeping its reason and dropping the expected hash.
+		"rules, old outlier": {
 			it: with(with(with(with(with(base("Rules", machineA), "Reason", s("Outlier")), "RulesReceived", n(12)), "RulesProcessed", n(12)),
 				"Hash", s("abc")), "ExpectedHash", s("def")),
-			want: store.FleetHealthRow{Reason: "Outlier", RulesReceived: 12, RulesProcessed: 12, Hash: "abc", ExpectedHash: "def"},
+			want: store.FleetHealthRow{Reason: "Outlier", RulesReceived: 12, RulesProcessed: 12, Hash: "abc"},
 		},
 		"sip": {
 			it:   with(base("SIP", machineA), "Flags", s("0x7f")),

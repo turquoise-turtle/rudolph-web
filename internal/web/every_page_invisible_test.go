@@ -109,7 +109,7 @@ func everyPage(t *testing.T) (*app, *http.Cookie, map[string]bool) {
 
 	fleetRow := store.FleetHealthRow{MachineID: editMachine, Hostname: x("lab"), SerialNum: x("C02"), LastSeen: fixedNow,
 		LastCompleted: fixedNow, Reported: store.ClientMode(x("MONITOR")), Intended: store.ClientMode(x("LOCKDOWN")), Source: x("group:ops"),
-		Reason: x("Outlier"), Hash: x("hash"), ExpectedHash: x("expected"), Flags: x("0x7f"), SantaVersion: x("2026.8")}
+		Reason: x("NotApplied"), Hash: x("hash"), Flags: x("0x7f"), SantaVersion: x("2026.8")}
 	readyRow := store.ReadinessRow{MachineID: editMachine, Hostname: x("lab"), SerialNum: x("C02"), Bucket: store.ReadinessReady, Counted: true,
 		ReportedMode: store.ClientMode(x("MONITOR")), IntendedMode: store.ClientMode(x("MONITOR")), Why: x("observed")}
 	health := map[store.FleetCategory][]store.FleetHealthRow{}
