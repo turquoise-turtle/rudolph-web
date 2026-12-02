@@ -151,7 +151,7 @@ so removing asks nothing more than the clearly labelled button. */}}
     <textarea name="cel_expr" rows="3" cols="60" maxlength="16384" autocomplete="off" spellcheck="false"></textarea>
   </label>
   {{if eq .Target "machine"}}<label>Expires after <span class="hint">(e.g. 2h or 7d; never for no expiry)</span>
-    <input name="expires" placeholder="24h" size="8" autocomplete="off">
+    <input name="expires" value="24h" size="8" autocomplete="off">
   </label>{{end}}
   <button type="submit">Add rule</button>
 </form>
