@@ -150,8 +150,8 @@ so removing asks nothing more than the clearly labelled button. */}}
   <label class="cel-expr">CEL expression <span class="hint">(for the CEL policy only; <a href="/rules/cel">variables, examples and a place to try one</a>)</span>
     <textarea name="cel_expr" rows="3" cols="60" maxlength="16384" autocomplete="off" spellcheck="false"></textarea>
   </label>
-  {{if eq .Target "machine"}}<label>Expires after <span class="hint">(1h to 90d: m minutes, h hours, d days, w weeks, e.g. 90m, 2h, 3d or 1w; never for no expiry)</span>
-    <input name="expires" value="24h" required size="8" autocomplete="off" title="m = minutes, h = hours, d = days, w = weeks: 90m is 90 minutes, 2h is 2 hours, 3d is 3 days, 1w is 1 week. From 1h to 90d; type never for a rule that does not expire.">
+  {{if eq .Target "machine"}}<label>Expires after <span class="hint">(1h to 90d: m minutes, h hours, d days, w weeks, e.g. 90m, 2h, 3d or 1w; 'never' for no expiry)</span>
+    <input name="expires" value="24h" required size="8" autocomplete="off" title="m = minutes, h = hours, d = days, w = weeks: 90m is 90 minutes, 2h is 2 hours, 3d is 3 days, 1w is 1 week. From 1h to 90d; type 'never' for a rule that does not expire.">
   </label>{{end}}
   <button type="submit">Add rule</button>
 </form>
