@@ -32,6 +32,10 @@ const (
 	// (machineconfiguration.Min/MaxTemporaryClientModeDuration).
 	minTemporaryMode = time.Minute
 	maxTemporaryMode = 30 * 24 * time.Hour
+	// A machine rule that expires before the Mac's next sync never reaches it, and one meant to last longer than
+	// 90 days is a permanent exception that should say never (owner decision, 2026-12-02).
+	minMachineRuleExpiry = time.Hour
+	maxMachineRuleExpiry = 90 * 24 * time.Hour
 
 	auditWindow = 30 * 24 * time.Hour
 )
@@ -124,15 +128,17 @@ func (s *server) parseForm(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // parseDuration reads a Go duration such as 90m or 2h, or a whole number of
-// days such as 7d.
+// days or weeks such as 7d or 2w.
 func parseDuration(v string) (time.Duration, bool) {
 	v = strings.TrimSpace(v)
-	if days, ok := strings.CutSuffix(v, "d"); ok {
-		n, err := strconv.Atoi(days)
-		if err != nil || n < 0 || n > 3650 {
-			return 0, false
+	for suffix, unit := range map[string]time.Duration{"d": 24 * time.Hour, "w": 7 * 24 * time.Hour} {
+		if n, ok := strings.CutSuffix(v, suffix); ok {
+			k, err := strconv.Atoi(n)
+			if err != nil || k < 0 || k > 3650 {
+				return 0, false
+			}
+			return time.Duration(k) * unit, true
 		}
-		return time.Duration(n) * 24 * time.Hour, true
 	}
 	d, err := time.ParseDuration(v)
 	return d, err == nil
@@ -211,8 +217,8 @@ func (s *server) addRule(w http.ResponseWriter, r *http.Request) {
 		return
 	case target.Kind == store.TargetMachine:
 		d, ok := parseDuration(expires)
-		if !ok || d <= 0 {
-			s.renderError(w, r, http.StatusBadRequest, "Not saved: expires must be a duration such as 2h or 7d, or never.")
+		if !ok || d < minMachineRuleExpiry || d > maxMachineRuleExpiry {
+			s.renderError(w, r, http.StatusBadRequest, "Not saved: expires must be from 1h to 90d, such as 90m, 2h, 3d or 1w, or never.")
 			return
 		}
 		rule.ExpiresAt = s.now().Add(d).UTC()
