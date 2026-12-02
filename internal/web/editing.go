@@ -28,8 +28,6 @@ const (
 	// but never sends to Santa.
 	maxDescriptionBytes = 1024
 
-	// defaultMachineRuleExpiry is the CLI's default for a machine rule.
-	defaultMachineRuleExpiry = 24 * time.Hour
 	// Rudolph's limits for a temporary client mode
 	// (machineconfiguration.Min/MaxTemporaryClientModeDuration).
 	minTemporaryMode = time.Minute
@@ -206,14 +204,16 @@ func (s *server) addRule(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, http.StatusBadRequest, "Not saved: only machine rules expire.")
 		return
 	case target.Kind == store.TargetMachine && expires == "never":
+	case target.Kind == store.TargetMachine && expires == "":
+		// The box starts filled in with 24h, so it is blank only when cleared on purpose. Blank is refused rather
+		// than read as 24h or as never: either reading surprises someone (owner decision, 2026-12-02).
+		s.renderError(w, r, http.StatusBadRequest, "Not saved: enter when the rule expires, a duration such as 2h or 7d, or never.")
+		return
 	case target.Kind == store.TargetMachine:
-		d := defaultMachineRuleExpiry
-		if expires != "" {
-			var ok bool
-			if d, ok = parseDuration(expires); !ok || d <= 0 {
-				s.renderError(w, r, http.StatusBadRequest, "Not saved: expires must be a duration such as 2h or 7d, or never.")
-				return
-			}
+		d, ok := parseDuration(expires)
+		if !ok || d <= 0 {
+			s.renderError(w, r, http.StatusBadRequest, "Not saved: expires must be a duration such as 2h or 7d, or never.")
+			return
 		}
 		rule.ExpiresAt = s.now().Add(d).UTC()
 	}
