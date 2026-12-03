@@ -81,7 +81,9 @@ func groupRulesSection(t *testing.T, body string) string {
 }
 
 // groupRulesBlock returns the part of the section for one group: from its first link to the group's page to the first
-// link to another group's page, so a group's rules can be told from the next group's.
+// link to another group's page, so a group's rules can be told from the next group's. When the groups are folded,
+// the block stops at the next group's <details>, so that group's summary counts are not read as this group's
+// whether the link sits inside its <summary> or after it.
 func groupRulesBlock(t *testing.T, section, group string) string {
 	t.Helper()
 	own := `href="/groups/` + group + `"`
@@ -99,7 +101,12 @@ func groupRulesBlock(t *testing.T, section, group string) string {
 		at := pos + i
 		target := rest[at+len(`href="/groups/`):]
 		if !strings.HasPrefix(target, group+`"`) && !strings.HasPrefix(target, group+`/`) && !strings.HasPrefix(target, group+`?`) {
-			return section[start : start+len(own)+at]
+			block := section[start : start+len(own)+at]
+			// Only an unclosed <details> is the next group's opening; this group's own closes before it.
+			if d := strings.LastIndex(block, "<details"); d > 0 && d > strings.LastIndex(block, "</details>") {
+				block = block[:d]
+			}
+			return block
 		}
 		pos = at + 1
 	}

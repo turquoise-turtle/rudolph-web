@@ -6,7 +6,9 @@ package web_test
 //   - one of the Mac's own rules in force wins: every group rule for that key is overridden;
 //   - otherwise the strongest rule among the Mac's groups wins (BLOCKLIST, SILENT_TTY_BLOCKLIST,
 //     SILENT_GUI_BLOCKLIST, SILENT_BLOCKLIST, CEL, ALLOWLIST, ALLOWLIST_COMPILER), and for equal policies the rule of
-//     the group whose name sorts first; the winner applies and each loser names the group and policy that beat it;
+//     the group whose name sorts first; the winner applies and each loser names the group and policy that beat it,
+//     as "Beaten by group admins (BLOCKLIST)" (owner approved: no possessive, which reads oddly after a name ending
+//     in s);
 //   - a rule being removed or expired is no longer sent, so it neither wins nor beats another.
 // Only the rules shown on the page are compared.
 
@@ -34,8 +36,8 @@ var (
 	onMacBeatRe  = regexp.MustCompile(`(?i)beaten`)
 )
 
-// onMacText is an HTML fragment's text as a reader sees it: tags dropped, entities decoded (the template escapes the
-// apostrophe in "eng's"), and runs of space collapsed.
+// onMacText is an HTML fragment's text as a reader sees it: tags dropped, entities decoded (the template escapes
+// apostrophes and parentheses may come escaped too), and runs of space collapsed.
 func onMacText(s string) string {
 	return strings.TrimSpace(onMacSpaceRe.ReplaceAllString(html.UnescapeString(gruleTagRe.ReplaceAllString(s, " ")), " "))
 }
@@ -77,9 +79,9 @@ func onMacCell(t *testing.T, section, group, identifier string) string {
 	return onMacText(cell)
 }
 
-// beatenBy matches a loser's cell naming the winning group and policy, allowing "admins's" or "admins'".
+// beatenBy matches a loser's cell naming the winning group and policy, as "Beaten by group admins (BLOCKLIST)".
 func beatenBy(group string, policy store.Policy) *regexp.Regexp {
-	return regexp.MustCompile(`(?i)^beaten by\s+` + regexp.QuoteMeta(group) + `'s?\s+` + regexp.QuoteMeta(string(policy)) + `\s+rule\b`)
+	return regexp.MustCompile(`(?i)^beaten by group\s+` + regexp.QuoteMeta(group) + `\s+\(` + regexp.QuoteMeta(string(policy)) + `\)\s*$`)
 }
 
 // onMacStore is groupRulesStore with a third effective group, ops (assigned), so three groups can compete; quiet and
@@ -119,7 +121,7 @@ func wantApplies(t *testing.T, section, group, identifier string) {
 func wantBeaten(t *testing.T, section, group, identifier, winner string, policy store.Policy) {
 	t.Helper()
 	if cell := onMacCell(t, section, group, identifier); !beatenBy(winner, policy).MatchString(cell) {
-		t.Errorf("%s's rule for %s: On this Mac %q, want \"Beaten by %s's %s rule\"", group, identifier, cell, winner, policy)
+		t.Errorf("%s's rule for %s: On this Mac %q, want \"Beaten by group %s (%s)\"", group, identifier, cell, winner, policy)
 	}
 }
 
