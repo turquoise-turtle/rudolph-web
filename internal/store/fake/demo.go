@@ -275,8 +275,9 @@ const demoTopMachineRows = 100
 
 // seedDemoTopLists ranks the demo events the way Rudolph's ranker does: by
 // count, highest first, then by SHA-256, with windows of whole UTC days
-// ending today. The first rows of the unknown lists then put binaries
-// without a global rule first, then order by Macs.
+// ending today. The first rows are then ordered as the ranker orders them:
+// blocked and allowed by count, Macs, SHA-256; unknown with binaries without
+// a global rule first, then by Macs, count, SHA-256.
 func seedDemoTopLists(s *Store, now time.Time) {
 	today := now.UTC().Truncate(24 * time.Hour)
 	generated := now.UTC().Truncate(time.Hour)
@@ -310,18 +311,32 @@ func seedDemoTopLists(s *Store, now time.Time) {
 				}
 				return list[i].FileSHA256 < list[j].FileSHA256
 			})
-			if kind.IsUnknown() {
-				head := list[:min(len(list), demoTopMachineRows)]
-				for i := range head {
+			// The ranker counts Macs for the first rows only, so only they are ordered by them.
+			head := list[:min(len(list), demoTopMachineRows)]
+			unknown := kind.IsUnknown()
+			for i := range head {
+				if unknown {
 					head[i].GlobalRule = s.demoGlobalRule(head[i])
 				}
-				sort.SliceStable(head, func(i, j int) bool {
-					if (head[i].GlobalRule == "") != (head[j].GlobalRule == "") {
-						return head[i].GlobalRule == ""
-					}
-					return head[i].Machines > head[j].Machines
-				})
 			}
+			sort.Slice(head, func(i, j int) bool {
+				a, b := head[i], head[j]
+				if unknown {
+					if (a.GlobalRule == "") != (b.GlobalRule == "") {
+						return a.GlobalRule == ""
+					}
+					if a.Machines != b.Machines {
+						return a.Machines > b.Machines
+					}
+				}
+				if a.Count != b.Count {
+					return a.Count > b.Count
+				}
+				if a.Machines != b.Machines {
+					return a.Machines > b.Machines
+				}
+				return a.FileSHA256 < b.FileSHA256
+			})
 			s.SetTopList(kind, days, generated, list)
 		}
 	}
