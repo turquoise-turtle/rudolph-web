@@ -138,6 +138,10 @@ func (s *server) machineDetail(w http.ResponseWriter, r *http.Request) {
 	if edit.On && !groupsUnread {
 		groupForms = machineGroupFormsOf(registered, machine)
 	}
+	var groupRules []machineGroupRules
+	if !groupsUnread {
+		groupRules = s.machineGroupRules(r, registered, machine, rules.Items)
+	}
 	s.render(w, r, http.StatusOK, "machine", "Machine "+title, "machines", struct {
 		Machine      store.MachineDetail
 		MinVersion   minVersion
@@ -152,21 +156,219 @@ func (s *server) machineDetail(w http.ResponseWriter, r *http.Request) {
 		Edit         editForms
 		Groups       machineGroupForms
 		Unknown      unknownFigure
+		GroupRules   []machineGroupRules
+		// GroupRulesLimit: how many of a group's rules were read and compared.
+		GroupRulesLimit int
+		// GroupRulesFoldAbove: a group showing more rules than this starts folded.
+		GroupRulesFoldAbove int
+		// RulesPaged: the Mac's rules run over several pages, so only the
+		// ones on this page were compared with its groups' rules.
+		RulesPaged bool
 	}{
-		Machine:      machine,
-		MinVersion:   s.minVersionInForce(r.Context()),
-		Inherited:    inherited,
-		Config:       machineConfigRows(machine.Config, global, !globalUnread, fromGroup),
-		ConfigForm:   machineConfigForm(edit, machine, global, !globalUnread, fromGroup),
-		GlobalUnread: globalUnread,
-		GroupsUnread: groupsUnread,
-		Health:       machineHealth(machine, s.now(), inherited),
-		Rules:        rules.Items,
-		Pager:        links("/machines/"+url.PathEscape(id), url.Values{}, nav, rules.NextCursor),
-		Edit:         edit,
-		Groups:       groupForms,
-		Unknown:      s.machineUnknownFigure(r, machine.MachineID),
+		Machine:             machine,
+		MinVersion:          s.minVersionInForce(r.Context()),
+		Inherited:           inherited,
+		Config:              machineConfigRows(machine.Config, global, !globalUnread, fromGroup),
+		ConfigForm:          machineConfigForm(edit, machine, global, !globalUnread, fromGroup),
+		GlobalUnread:        globalUnread,
+		GroupsUnread:        groupsUnread,
+		Health:              machineHealth(machine, s.now(), inherited),
+		Rules:               rules.Items,
+		Pager:               links("/machines/"+url.PathEscape(id), url.Values{}, nav, rules.NextCursor),
+		Edit:                edit,
+		Groups:              groupForms,
+		Unknown:             s.machineUnknownFigure(r, machine.MachineID),
+		GroupRules:          groupRules,
+		GroupRulesLimit:     machineGroupRulesLimit,
+		GroupRulesFoldAbove: machineGroupRulesFoldAbove,
+		RulesPaged:          pr.Cursor != "" || rules.NextCursor != "",
 	})
+}
+
+// machineGroupRulesLimit is how many of a group's rules a Mac's page shows;
+// the group's own page lists the rest.
+const machineGroupRulesLimit = 50
+
+// machineGroupRulesFoldAbove is the most rules a group shows unfolded on a
+// Mac's page. A longer list starts closed, so that a Mac in several groups
+// with many rules does not push its own rules and settings out of sight; a
+// handful is quicker to read than to unfold.
+const machineGroupRulesFoldAbove = 5
+
+// machineGroupRules is one of a Mac's effective groups and the rules the Mac
+// gets from it, as its page shows them.
+type machineGroupRules struct {
+	Group string
+	Label string
+	Rules []machineGroupRule
+	// More: the group has rules beyond the ones shown.
+	More bool
+	// Unread: the group's rules could not be read.
+	Unread bool
+	// Open: the group's part starts unfolded.
+	Open bool
+	// Counts: the rules shown and how many of them have each On this Mac
+	// outcome, for the fold's summary. Empty when the rules were not read.
+	Counts string
+}
+
+// onMacOutcome is what becomes of a group's rule on a Mac. The fold's summary
+// counts by it rather than by the cell's wording.
+type onMacOutcome int
+
+const (
+	onMacApplies onMacOutcome = iota
+	onMacBeaten
+	onMacOverridden
+	onMacNotSent
+)
+
+// machineGroupRule is a group's rule on a Mac's page. OnThisMac says whether
+// the Mac gets this rule, going by the rules shown on the page.
+type machineGroupRule struct {
+	store.Rule
+	OnThisMac string
+	outcome   onMacOutcome
+}
+
+// machineGroupRules reads the rules a Mac gets from each of its effective
+// groups, one bounded read a group, so the page's cost grows with the Mac's
+// groups and not with their rules. A group whose rules cannot be read is
+// marked rather than failing the page, which is mostly about the Mac itself.
+func (s *server) machineGroupRules(r *http.Request, registered []store.Group, m store.MachineDetail, own []store.Rule) []machineGroupRules {
+	isRegistered := map[string]bool{}
+	for _, g := range registered {
+		isRegistered[g.Name] = true
+	}
+	var out []machineGroupRules
+	for _, name := range rudolphrules.MachineEffectiveGroups(registered, m.AssignedGroups, m.ReportedGroups) {
+		// Rudolph registers the ungrouped group only once it has a rule or a
+		// setting, so until then there is nothing to read.
+		if !isRegistered[name] {
+			continue
+		}
+		g := machineGroupRules{Group: name, Label: name}
+		if name == store.UngroupedGroup {
+			g.Label = "Ungrouped"
+		}
+		page, err := s.store.ListGroupRules(r.Context(), name, store.PageRequest{Limit: machineGroupRulesLimit})
+		if err != nil {
+			s.log.Warn("reading a group's rules for a machine's page failed", "group", name, "err", err)
+			g.Unread = true
+			out = append(out, g)
+			continue
+		}
+		for _, rule := range page.Items {
+			g.Rules = append(g.Rules, machineGroupRule{Rule: rule})
+		}
+		g.More = page.NextCursor != ""
+		out = append(out, g)
+	}
+	markOnThisMac(out, own)
+	for i := range out {
+		g := &out[i]
+		// An unread or empty group stays open: its note is all there is to see.
+		g.Open = len(g.Rules) <= machineGroupRulesFoldAbove
+		if !g.Unread {
+			g.Counts = groupRuleCounts(g.Rules, g.More)
+		}
+	}
+	return out
+}
+
+// groupRuleCounts words a group's fold summary: the rules shown, then each
+// On this Mac outcome that occurs among them. With more rules than the page
+// read it says "first 50", since the group's real total is not known here.
+func groupRuleCounts(rules []machineGroupRule, more bool) string {
+	n := len(rules)
+	total := strconv.Itoa(n) + " rules"
+	switch {
+	case more:
+		total = "first " + total
+	case n == 1:
+		total = "1 rule"
+	}
+	var by [onMacNotSent + 1]int
+	for _, rule := range rules {
+		by[rule.outcome]++
+	}
+	applies := "apply"
+	if by[onMacApplies] == 1 {
+		applies = "applies"
+	}
+	var parts []string
+	for _, c := range []struct {
+		n    int
+		word string
+	}{
+		{by[onMacApplies], applies},
+		{by[onMacBeaten], "beaten"},
+		{by[onMacOverridden], "overridden"},
+		{by[onMacNotSent], "not sent"},
+	} {
+		if c.n > 0 {
+			parts = append(parts, strconv.Itoa(c.n)+" "+c.word)
+		}
+	}
+	if len(parts) == 0 {
+		return total
+	}
+	return total + ": " + strings.Join(parts, ", ")
+}
+
+// ruleSent reports whether Rudolph still sends a rule: one being removed or
+// past its expiry no longer decides anything on the Mac.
+func ruleSent(rule store.Rule) bool {
+	return rule.State != store.RuleStateRemoving && rule.State != store.RuleStateExpired
+}
+
+// markOnThisMac fills in each shown group rule's OnThisMac, following
+// Rudolph's precedence for one type and identifier: the Mac's own rule, then
+// the strongest rule among its groups. It compares only what the page read,
+// so that the column costs no further reads.
+func markOnThisMac(shown []machineGroupRules, own []store.Rule) {
+	decided := map[rudolphrules.RuleKey]bool{}
+	for _, rule := range own {
+		if ruleSent(rule) {
+			decided[rudolphrules.RuleKey{RuleType: rule.RuleType, Identifier: rule.Identifier}] = true
+		}
+	}
+	labels := make(map[string]string, len(shown))
+	sets := make([]rudolphrules.GroupRuleSet, 0, len(shown))
+	for _, g := range shown {
+		labels[g.Group] = g.Label
+		// The stored name, not the label: Rudolph settles a tie by it.
+		set := rudolphrules.GroupRuleSet{Group: g.Group}
+		for _, rule := range g.Rules {
+			if ruleSent(rule.Rule) {
+				set.Rules = append(set.Rules, rule.Rule)
+			}
+		}
+		sets = append(sets, set)
+	}
+	winners := rudolphrules.ResolveGroupRules(sets)
+	for _, g := range shown {
+		for i := range g.Rules {
+			rule := &g.Rules[i]
+			key := rudolphrules.RuleKey{RuleType: rule.RuleType, Identifier: rule.Identifier}
+			winner, won := winners[key]
+			switch {
+			case !ruleSent(rule.Rule):
+				rule.OnThisMac, rule.outcome = "Not sent", onMacNotSent
+			case decided[key]:
+				rule.OnThisMac, rule.outcome = "Overridden by this Mac's rule", onMacOverridden
+			case !won:
+				// In force, yet Rudolph would not send it (a policy it
+				// does not know, or a CEL rule without an expression).
+				rule.OnThisMac, rule.outcome = "Not sent", onMacNotSent
+			case winner.Group == g.Group:
+				rule.OnThisMac, rule.outcome = "Applies", onMacApplies
+			default:
+				// No possessive: it reads oddly after a name ending in s.
+				rule.OnThisMac, rule.outcome = "Beaten by group "+labels[winner.Group]+" ("+string(winner.Policy)+")", onMacBeaten
+			}
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------

@@ -59,6 +59,9 @@ dd { margin: 0; }
 /* One click selects the whole command, ready to copy; the CSP allows no script for a copy button (only the time script, by hash). */
 code.cmd { display: block; padding: 4px 6px; border: 1px solid var(--line); background: var(--head); user-select: all; -webkit-user-select: all; }
 code.cmd:focus { outline: 2px solid var(--accent); }
+/* A Mac's group rules, one fold a group: the summary carries the group's heading, kept on the marker's line with the counts beside it. */
+.group-fold > summary { cursor: pointer; margin: 12px 0 6px; }
+.group-fold > summary h3 { display: inline; font-size: 14px; margin: 0; }
 /* Admin edit forms */
 .edit { margin: 8px 0 12px; }
 .edit summary { cursor: pointer; color: var(--accent); font-weight: 600; }

@@ -129,6 +129,42 @@
 </ul>
 {{end}}
 {{end}}
+<h2>Group rules</h2>
+<p class="hint">The rules of each of this Mac's groups, to read here and change on each group's page. Each group's rules fold under its name, with a count of the rules shown and of what becomes of them on this Mac; a group showing more than {{.GroupRulesFoldAbove}} starts folded. <strong>On this Mac</strong> says which of them the Mac gets for a type and identifier: one of this Mac's own rules in force overrides every group's rule; otherwise the strongest rule among its groups applies (a block beats a CEL rule, which beats an allow) and, between equal policies, the rule of the group whose name sorts first. A rule being removed or expired is not sent. Only the rules shown here are compared, so a rule beyond a group's first {{.GroupRulesLimit}} is not counted. Global rules are not shown: a group rule beats a global rule for the same type and identifier.{{if .RulesPaged}} This Mac's own rules run over several pages, and only the ones on this page are compared with the group rules.{{end}}</p>
+{{if .GroupsUnread}}
+<p>The groups could not be read, so the rules from this Mac's groups are not shown.</p>
+{{else}}
+{{range .GroupRules}}
+<details class="group-fold"{{if .Open}} open{{end}}><summary><h3><a href="{{groupURL .Group}}">{{.Label}}</a></h3>{{with .Counts}} <span class="muted">{{.}}</span>{{end}}</summary>
+{{if .Unread}}
+<p>This group's rules could not be read.</p>
+{{else if .Rules}}
+<div class="scroll">
+<table>
+<thead><tr><th>Type</th><th>Policy</th><th>Identifier</th><th>Description</th><th>State</th><th>On this Mac</th></tr></thead>
+<tbody>
+{{range .Rules}}
+<tr>
+  <td>{{.RuleType}}</td>
+  <td>{{.Policy}}</td>
+  <td><code>{{.Identifier}}</code>{{with .CELExpr}}<br><code class="cel">{{lines .}}</code>{{end}}</td>
+  <td>{{.Description}}</td>
+  <td>{{with .State}}{{.}}{{else}}—{{end}}</td>
+  <td>{{.OnThisMac}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{if .More}}<p>Only the first {{len .Rules}} of this group's rules are shown; <a href="{{groupURL .Group}}">the group's page</a> lists them all.</p>{{end}}
+{{else}}
+<p>No rules.</p>
+{{end}}
+</details>
+{{else}}
+<p>No group rules apply to this Mac.</p>
+{{end}}
+{{end}}
 <h2>Machine-specific rules</h2>
 {{if .Rules}}
 <div class="scroll">
