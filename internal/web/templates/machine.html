@@ -141,7 +141,7 @@
 {{else if .Rules}}
 <div class="scroll">
 <table>
-<thead><tr><th>Type</th><th>Policy</th><th>Identifier</th><th>Description</th></tr></thead>
+<thead><tr><th>Type</th><th>Policy</th><th>Identifier</th><th>Description</th><th>State</th></tr></thead>
 <tbody>
 {{range .Rules}}
 <tr>
@@ -149,6 +149,7 @@
   <td>{{.Policy}}</td>
   <td><code>{{.Identifier}}</code>{{with .CELExpr}}<br><code class="cel">{{lines .}}</code>{{end}}{{if .Overridden}}<br><span class="muted">overridden by this Mac's rule</span>{{end}}</td>
   <td>{{.Description}}</td>
+  <td>{{with .State}}{{.}}{{else}}—{{end}}</td>
 </tr>
 {{end}}
 </tbody>

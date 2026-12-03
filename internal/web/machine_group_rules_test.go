@@ -330,3 +330,27 @@ func TestMachineGroupRules_ReadOnlyForViewersAndAdmins(t *testing.T) {
 		}
 	}
 }
+
+// A group rule that is being removed, or has expired, is still listed until Rudolph drops it, so its state shows;
+// without it the rule would read as if it still applied to the Mac.
+func TestMachineGroupRules_ShowsRuleState(t *testing.T) {
+	s := groupRulesStore()
+	const removing = "9999999999999999999999999999999999999999999999999999999999999999"
+	s.AddGroupRule("admins", store.Rule{RuleType: store.RuleTypeBinary, Policy: store.PolicyBlocklist, Identifier: removing, State: store.RuleStateRemoving})
+	a := newApp(t, s, 10)
+	code, body := a.viewerGet(t, "/machines/"+gruleMac)
+	if code != http.StatusOK {
+		t.Fatalf("status %d", code)
+	}
+	section := groupRulesSection(t, body)
+	if !regexp.MustCompile(`(?i)<th[^>]*>\s*State\b`).MatchString(section) {
+		t.Errorf("group rules section has no State column")
+	}
+	admins := groupRulesBlock(t, section, "admins")
+	if row := groupRuleRow(admins, removing); !strings.Contains(row, string(store.RuleStateRemoving)) {
+		t.Errorf("a removing group rule does not show its state:\n%s", row)
+	}
+	if row := groupRuleRow(admins, gruleAdminSHA); !strings.Contains(row, string(store.RuleStateInForce)) {
+		t.Errorf("an in-force group rule does not show its state:\n%s", row)
+	}
+}
