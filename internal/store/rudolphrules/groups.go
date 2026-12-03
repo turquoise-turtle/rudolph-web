@@ -9,6 +9,7 @@ import (
 
 	"github.com/airbnb/rudolph/pkg/model/groups"
 	"github.com/airbnb/rudolph/pkg/model/machineconfiguration"
+	"github.com/airbnb/rudolph/pkg/model/rules"
 	"github.com/airbnb/rudolph/pkg/types"
 	dynamotypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"golang.org/x/text/unicode/norm"
@@ -368,4 +369,69 @@ func MachineGroupFileAccessOverride(registered []store.Group, assigned, reported
 		return "", ""
 	}
 	return string(action), group
+}
+
+// GroupRuleSet is one of a Mac's groups and its rules in force, as
+// ResolveGroupRules takes them.
+type GroupRuleSet struct {
+	Group string
+	Rules []store.Rule
+}
+
+// RuleKey is what Rudolph's precedence works on: rules compete only when
+// both their type and identifier match.
+type RuleKey struct {
+	RuleType   store.RuleType
+	Identifier string
+}
+
+// GroupRuleWinner is the group whose rule a Mac gets for a key, and that
+// rule's policy.
+type GroupRuleWinner struct {
+	Group  string
+	Policy store.Policy
+}
+
+// ResolveGroupRules returns, for each type and identifier one of the groups
+// has a rule for, the group whose rule the Mac gets, as Rudolph's
+// groups.Resolve works it out: the strongest policy, and between equal
+// policies the group whose name sorts first. A rule Rudolph would not send
+// (a policy or type it does not know, a CEL rule without an expression) wins
+// nothing, so a key with only such rules has no entry. The caller leaves out
+// rules no longer in force and the keys the Mac's own rules decide.
+func ResolveGroupRules(sets []GroupRuleSet) map[RuleKey]GroupRuleWinner {
+	in := make([]groups.GroupRules, 0, len(sets))
+	for _, set := range sets {
+		g := groups.GroupRules{Group: set.Group}
+		for _, r := range set.Rules {
+			ruleType, err := RuleType(r.RuleType)
+			if err != nil {
+				continue
+			}
+			var policy types.Policy
+			if err := policy.UnmarshalText([]byte(r.Policy)); err != nil {
+				continue
+			}
+			row := groups.RuleRow{
+				SantaRule: rules.SantaRule{RuleType: ruleType, Policy: policy, Identifier: r.Identifier, CELExpr: r.CELExpr},
+				Group:     set.Group,
+			}
+			row.SortKey = rules.RuleSortKeyFromTypeIdentifier(r.Identifier, ruleType)
+			g.Rules = append(g.Rules, row)
+		}
+		in = append(in, g)
+	}
+	out := map[RuleKey]GroupRuleWinner{}
+	for sortKey, row := range groups.Resolve(in, func(string) bool { return false }) {
+		ruleType, identifier, ok := RuleFromSortKey(sortKey)
+		if !ok {
+			continue
+		}
+		policy, err := row.Policy.MarshalText()
+		if err != nil {
+			continue
+		}
+		out[RuleKey{ruleType, identifier}] = GroupRuleWinner{Group: row.Group, Policy: store.Policy(policy)}
+	}
+	return out
 }
