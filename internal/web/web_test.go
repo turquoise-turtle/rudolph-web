@@ -818,6 +818,9 @@ func TestQueryBudget_OneBoundedPaginatedQueryPerList(t *testing.T) {
 		{"/fleet/readiness/macs?group=eng&bucket=ready", "ListReadiness", 0},
 		{"/machines/machine-001/unknown", "ListMachineUnknown", 3}, // GetMachine for the stored spelling, as for events
 	}
+	// A Mac's page also reads the rules of each of its effective groups (machine-001 has one, eng): the first page
+	// of at most 50, whichever page of the Mac's own rules is shown.
+	wantGroupRuleReads := map[string]int{"/machines/machine-001": 1}
 	for _, tc := range cases {
 		t.Run(tc.target, func(t *testing.T) {
 			// First page, then the second page via its cursor.
@@ -828,7 +831,21 @@ func TestQueryBudget_OneBoundedPaginatedQueryPerList(t *testing.T) {
 				if code != http.StatusOK {
 					t.Fatalf("page %d status %d", page, code)
 				}
-				pc := paginatedCalls(s)
+				var pc []fake.Call
+				groupRuleReads := 0
+				for _, c := range paginatedCalls(s) {
+					if wantGroupRuleReads[tc.target] == 0 || c.Method != "ListGroupRules" {
+						pc = append(pc, c)
+						continue
+					}
+					groupRuleReads++
+					if c.Page.Limit < 1 || c.Page.Limit > 50 || c.Page.Cursor != "" {
+						t.Errorf("page %d: group rules read %+v, want the first page of at most 50", page, c)
+					}
+				}
+				if groupRuleReads != wantGroupRuleReads[tc.target] {
+					t.Errorf("page %d: %d ListGroupRules reads, want %d", page, groupRuleReads, wantGroupRuleReads[tc.target])
+				}
 				if len(pc) != 1 {
 					t.Fatalf("page %d: %d paginated queries %+v, want exactly 1", page, len(pc), s.Calls())
 				}
@@ -838,7 +855,7 @@ func TestQueryBudget_OneBoundedPaginatedQueryPerList(t *testing.T) {
 				if pc[0].Page.Limit != pageSize {
 					t.Errorf("page %d: limit %d, want page size %d", page, pc[0].Page.Limit, pageSize)
 				}
-				if other := len(s.Calls()) - len(pc); other > tc.maxOtherCalls {
+				if other := len(s.Calls()) - len(pc) - groupRuleReads; other > tc.maxOtherCalls {
 					t.Errorf("page %d: %d extra non-paginated calls, want <= %d: %+v", page, other, tc.maxOtherCalls, s.Calls())
 				}
 				if page == 2 && pc[0].Page.Cursor == "" {

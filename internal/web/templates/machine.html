@@ -129,6 +129,39 @@
 </ul>
 {{end}}
 {{end}}
+<h2>Group rules</h2>
+<p class="hint">The group rules Rudolph sends this Mac besides the global rules, to read here and change on each group's page. One of this Mac's own rules beats a group's rule for the same type and identifier; when two of its groups have a rule for the same type and identifier, a block beats an allow.{{if .RulesPaged}} This Mac's own rules run over several pages, and only the ones on this page are compared with the group rules.{{end}}</p>
+{{if .GroupsUnread}}
+<p>The groups could not be read, so the rules from this Mac's groups are not shown.</p>
+{{else}}
+{{range .GroupRules}}
+<h3><a href="{{groupURL .Group}}">{{.Label}}</a></h3>
+{{if .Unread}}
+<p>This group's rules could not be read.</p>
+{{else if .Rules}}
+<div class="scroll">
+<table>
+<thead><tr><th>Type</th><th>Policy</th><th>Identifier</th><th>Description</th></tr></thead>
+<tbody>
+{{range .Rules}}
+<tr>
+  <td>{{.RuleType}}</td>
+  <td>{{.Policy}}</td>
+  <td><code>{{.Identifier}}</code>{{with .CELExpr}}<br><code class="cel">{{lines .}}</code>{{end}}{{if .Overridden}}<br><span class="muted">overridden by this Mac's rule</span>{{end}}</td>
+  <td>{{.Description}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{if .More}}<p>Only the first {{len .Rules}} of this group's rules are shown; <a href="{{groupURL .Group}}">the group's page</a> lists them all.</p>{{end}}
+{{else}}
+<p>No rules.</p>
+{{end}}
+{{else}}
+<p>No group rules apply to this Mac.</p>
+{{end}}
+{{end}}
 <h2>Machine-specific rules</h2>
 {{if .Rules}}
 <div class="scroll">

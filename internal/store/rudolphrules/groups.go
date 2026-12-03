@@ -332,6 +332,20 @@ func MachineGroupClientMode(registered []store.Group, assigned, reported []strin
 	return modes[group], group
 }
 
+// MachineEffectiveGroups are the groups whose rules a Mac gets, sorted, as
+// Rudolph's groups.Effective works them out from the registered groups: its
+// assigned groups that are registered and its reported ones that are
+// registered and count reported membership, or only the ungrouped group when
+// there are none (even when that group is not registered and so has no
+// rules).
+func MachineEffectiveGroups(registered []store.Group, assigned, reported []string) []string {
+	registry := &groups.Registry{Groups: make(map[string]groups.Entry, len(registered))}
+	for _, g := range registered {
+		registry.Groups[g.Name] = groups.Entry{Description: g.Description, AcceptReported: g.AcceptReported}
+	}
+	return groups.Effective(registry, &groups.MachineGroups{Assigned: assigned, Reported: reported})
+}
+
 // MachineGroupFileAccessOverride is the file access override a Mac gets from
 // its groups, and the group it comes from, as Rudolph's
 // groups.MachineFileAccessOverride works it out from the registered groups:

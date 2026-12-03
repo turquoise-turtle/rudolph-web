@@ -138,6 +138,10 @@ func (s *server) machineDetail(w http.ResponseWriter, r *http.Request) {
 	if edit.On && !groupsUnread {
 		groupForms = machineGroupFormsOf(registered, machine)
 	}
+	var groupRules []machineGroupRules
+	if !groupsUnread {
+		groupRules = s.machineGroupRules(r, registered, machine, rules.Items)
+	}
 	s.render(w, r, http.StatusOK, "machine", "Machine "+title, "machines", struct {
 		Machine      store.MachineDetail
 		MinVersion   minVersion
@@ -152,6 +156,10 @@ func (s *server) machineDetail(w http.ResponseWriter, r *http.Request) {
 		Edit         editForms
 		Groups       machineGroupForms
 		Unknown      unknownFigure
+		GroupRules   []machineGroupRules
+		// RulesPaged: the Mac's rules run over several pages, so only the
+		// ones on this page were compared with its groups' rules.
+		RulesPaged bool
 	}{
 		Machine:      machine,
 		MinVersion:   s.minVersionInForce(r.Context()),
@@ -166,7 +174,80 @@ func (s *server) machineDetail(w http.ResponseWriter, r *http.Request) {
 		Edit:         edit,
 		Groups:       groupForms,
 		Unknown:      s.machineUnknownFigure(r, machine.MachineID),
+		GroupRules:   groupRules,
+		RulesPaged:   pr.Cursor != "" || rules.NextCursor != "",
 	})
+}
+
+// machineGroupRulesLimit is how many of a group's rules a Mac's page shows;
+// the group's own page lists the rest.
+const machineGroupRulesLimit = 50
+
+// machineGroupRules is one of a Mac's effective groups and the rules the Mac
+// gets from it, as its page shows them.
+type machineGroupRules struct {
+	Group string
+	Label string
+	Rules []machineGroupRule
+	// More: the group has rules beyond the ones shown.
+	More bool
+	// Unread: the group's rules could not be read.
+	Unread bool
+}
+
+// machineGroupRule is a group's rule on a Mac's page. Overridden: one of the
+// Mac's own rules shown on the page decides this type and identifier instead.
+type machineGroupRule struct {
+	store.Rule
+	Overridden bool
+}
+
+// machineGroupRules reads the rules a Mac gets from each of its effective
+// groups, one bounded read a group, so the page's cost grows with the Mac's
+// groups and not with their rules. A group whose rules cannot be read is
+// marked rather than failing the page, which is mostly about the Mac itself.
+func (s *server) machineGroupRules(r *http.Request, registered []store.Group, m store.MachineDetail, own []store.Rule) []machineGroupRules {
+	type key struct {
+		ruleType   store.RuleType
+		identifier string
+	}
+	decided := map[key]bool{}
+	for _, rule := range own {
+		// A rule being removed or past its expiry is no longer sent, so the
+		// group's rule applies again.
+		if rule.State != store.RuleStateRemoving && rule.State != store.RuleStateExpired {
+			decided[key{rule.RuleType, rule.Identifier}] = true
+		}
+	}
+	isRegistered := map[string]bool{}
+	for _, g := range registered {
+		isRegistered[g.Name] = true
+	}
+	var out []machineGroupRules
+	for _, name := range rudolphrules.MachineEffectiveGroups(registered, m.AssignedGroups, m.ReportedGroups) {
+		// Rudolph registers the ungrouped group only once it has a rule or a
+		// setting, so until then there is nothing to read.
+		if !isRegistered[name] {
+			continue
+		}
+		g := machineGroupRules{Group: name, Label: name}
+		if name == store.UngroupedGroup {
+			g.Label = "Ungrouped"
+		}
+		page, err := s.store.ListGroupRules(r.Context(), name, store.PageRequest{Limit: machineGroupRulesLimit})
+		if err != nil {
+			s.log.Warn("reading a group's rules for a machine's page failed", "group", name, "err", err)
+			g.Unread = true
+			out = append(out, g)
+			continue
+		}
+		for _, rule := range page.Items {
+			g.Rules = append(g.Rules, machineGroupRule{Rule: rule, Overridden: decided[key{rule.RuleType, rule.Identifier}]})
+		}
+		g.More = page.NextCursor != ""
+		out = append(out, g)
+	}
+	return out
 }
 
 // ---------------------------------------------------------------------------
