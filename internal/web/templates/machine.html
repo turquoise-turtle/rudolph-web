@@ -130,12 +130,12 @@
 {{end}}
 {{end}}
 <h2>Group rules</h2>
-<p class="hint">The rules of each of this Mac's groups, to read here and change on each group's page. <strong>On this Mac</strong> says which of them the Mac gets for a type and identifier: one of this Mac's own rules in force overrides every group's rule; otherwise the strongest rule among its groups applies (a block beats a CEL rule, which beats an allow) and, between equal policies, the rule of the group whose name sorts first. A rule being removed or expired is not sent. Only the rules shown here are compared, so a rule beyond a group's first {{.GroupRulesLimit}} is not counted. Global rules are not shown: a group rule beats a global rule for the same type and identifier.{{if .RulesPaged}} This Mac's own rules run over several pages, and only the ones on this page are compared with the group rules.{{end}}</p>
+<p class="hint">The rules of each of this Mac's groups, to read here and change on each group's page. Each group's rules fold under its name, with a count of the rules shown and of what becomes of them on this Mac; a group showing more than {{.GroupRulesFoldAbove}} starts folded. <strong>On this Mac</strong> says which of them the Mac gets for a type and identifier: one of this Mac's own rules in force overrides every group's rule; otherwise the strongest rule among its groups applies (a block beats a CEL rule, which beats an allow) and, between equal policies, the rule of the group whose name sorts first. A rule being removed or expired is not sent. Only the rules shown here are compared, so a rule beyond a group's first {{.GroupRulesLimit}} is not counted. Global rules are not shown: a group rule beats a global rule for the same type and identifier.{{if .RulesPaged}} This Mac's own rules run over several pages, and only the ones on this page are compared with the group rules.{{end}}</p>
 {{if .GroupsUnread}}
 <p>The groups could not be read, so the rules from this Mac's groups are not shown.</p>
 {{else}}
 {{range .GroupRules}}
-<h3><a href="{{groupURL .Group}}">{{.Label}}</a></h3>
+<details class="group-fold"{{if .Open}} open{{end}}><summary><h3><a href="{{groupURL .Group}}">{{.Label}}</a></h3>{{with .Counts}} <span class="muted">{{.}}</span>{{end}}</summary>
 {{if .Unread}}
 <p>This group's rules could not be read.</p>
 {{else if .Rules}}
@@ -160,6 +160,7 @@
 {{else}}
 <p>No rules.</p>
 {{end}}
+</details>
 {{else}}
 <p>No group rules apply to this Mac.</p>
 {{end}}
