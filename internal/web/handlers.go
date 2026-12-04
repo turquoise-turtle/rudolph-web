@@ -851,7 +851,13 @@ type topRow struct {
 	// on, on unknown rows that no global rule covers yet and that have an
 	// identifier a rule can take.
 	AddRuleURL string
+	// Boundary marks row 101 of an unknown list, where the order changes.
+	Boundary bool
 }
+
+// topDecidingRows is how many rows of an unknown list Rudolph's ranker
+// orders for deciding; the rows after them are ordered by executions only.
+const topDecidingRows = 100
 
 func (s *server) topBlocked(w http.ResponseWriter, r *http.Request) {
 	s.topList(w, r, topBlockedPage, nil)
@@ -966,8 +972,11 @@ func (s *server) topList(w http.ResponseWriter, r *http.Request, page topListPag
 	}
 	canEdit := s.canEdit(r)
 	rows := make([]topRow, 0, len(list.Items))
-	for _, b := range list.Items {
+	for i, b := range list.Items {
 		row := topRow{TopBinary: b}
+		// The ranker orders an unknown list's first 100 rows for deciding and the rest by executions only, so
+		// row 101 gets a note above it. The rank comes from the page number, as every page before this one is full.
+		row.Boundary = page.Kind.IsUnknown() && (nav.Number-1)*pr.Limit+i == topDecidingRows
 		if t, id, ok := rudolphrules.RuleFromSortKey(b.GlobalRule); ok && globalRuleLabels[t] != "" {
 			row.RuleType, row.RuleIdentifier = globalRuleLabels[t], id
 		}

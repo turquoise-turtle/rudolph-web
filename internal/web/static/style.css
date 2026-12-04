@@ -109,3 +109,4 @@ button.danger { color: var(--block); border: 1px solid var(--block); background:
 code.cel { white-space: pre-wrap; }
 .cel-example { margin: 12px 0 20px; }
 .cel-example h3 { font-size: 14px; margin: 0 0 4px; }
+.boundary td { color: var(--muted); font-size: 12px; text-align: center; }
