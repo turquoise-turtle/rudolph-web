@@ -24,6 +24,7 @@
     {{if .IsAdmin}}<a href="/admin"{{if eq .Nav "admin"}} aria-current="page"{{end}}>Admin</a>{{end}}
     {{if .IsAdmin}}<a href="/admin/config"{{if eq .Nav "config"}} aria-current="page"{{end}}>Settings</a>{{end}}
     {{if .IsAdmin}}<a href="/admin/audit"{{if eq .Nav "audit"}} aria-current="page"{{end}}>Audit</a>{{end}}
+    {{if .IsAdmin}}<a href="/admin/cli"{{if eq .Nav "cli"}} aria-current="page"{{else}} title="Useful CLI commands"{{end}}>CLI</a>{{end}}
   </nav>
   {{if .User.Subject}}
   <div class="user">
@@ -58,6 +59,24 @@ the script adds the viewer's own zone in the browser. Zero shows a dash. */}}
 </nav>{{end}}
 {{define "fleetstale"}}{{if .Stale}}<p class="error" role="status"><strong>Warning:</strong> this was generated {{template "time" .GeneratedAt}}, more than {{.StaleHours}} {{if eq .StaleHours "1"}}hour{{else}}hours{{end}} ago. Rudolph's fleet job runs once a day; check that it is still running on its schedule.</p>{{end}}{{end}}
 {{define "fleetnotcomputed"}}<p>The fleet lists have not been computed yet. Rudolph's fleet job builds them once a day; check again after its first run.</p>{{end}}
+{{/* Every field of one rule, for a search result: the rule tables leave out the event detail button label and the
+notification app name, and fold the URL under the message. */}}
+{{define "rulefields"}}
+<dl class="rule-fields">
+  <dt>Type</dt><dd>{{.RuleType}}</dd>
+  <dt>Policy</dt><dd>{{.Policy}}</dd>
+  <dt>Identifier</dt><dd><code>{{.Identifier}}</code></dd>
+  <dt>CEL expression</dt><dd>{{with .CELExpr}}<code class="cel">{{lines .}}</code>{{else}}—{{end}}</dd>
+  <dt>Custom message</dt><dd>{{orDash .CustomMessage}}</dd>
+  <dt>Custom URL</dt><dd>{{orDash .CustomURL}}</dd>
+  <dt>Event detail button label</dt><dd>{{orDash .EventDetailButtonLabel}}</dd>
+  <dt>Notification app name</dt><dd>{{orDash .NotificationAppName}}</dd>
+  <dt>Description</dt><dd>{{orDash .Description}}</dd>
+  <dt>Expires</dt><dd>{{if .ExpiresAt.IsZero}}never{{else}}{{template "time" .ExpiresAt}}{{end}}</dd>
+  <dt>State</dt><dd>{{with .State}}{{.}}{{else}}—{{end}}</dd>
+  <dt>Allowed executions</dt><dd>{{if .CollectAllowedEvents}}collecting allowed executions{{else}}not collected{{end}}</dd>
+</dl>
+{{end}}
 {{define "pager"}}
 {{if .Items}}<nav class="pager" aria-label="Pages">
   {{with .Prev}}<a rel="prev" href="{{.}}">Prev</a>{{end}}

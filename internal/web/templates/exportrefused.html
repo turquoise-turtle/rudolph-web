@@ -1,0 +1,4 @@
+{{define "content"}}
+<p class="error">{{.Reason}} Nothing was downloaded: part of the rules would import as if the rest had been left out on purpose.</p>
+<p>Export them with the CLI instead, which has no such limit and writes the same file: <code>rudolph rules export</code>, set out under <a href="/admin/cli#bulk-rules">Bulk rules</a> on the Useful CLI commands page.</p>
+{{end}}

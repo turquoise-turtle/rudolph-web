@@ -1,0 +1,66 @@
+{{define "content"}}
+<p>The commands of Rudolph's CLI that this web view has no page for. Nothing here runs from the browser: each command is for a terminal on your own Mac, in a checkout of Rudolph. Click a command to select it, then copy it.</p>
+
+<h2>Set up the CLI</h2>
+<p>In a checkout of Rudolph, build the CLI with <code>make build</code>; the binary is <code>./rudolph</code> in the checkout. The commands on this page are written as <code>rudolph</code>: run them from the checkout as <code>./rudolph</code>, or put the binary on your <code>PATH</code>.</p>
+<p><code>ENV</code> names the deployment. The CLI reads the deployment's region and table prefix from <code>deployments/environments/&lt;ENV&gt;/config.auto.tfvars.json</code>, so run it from the root of the checkout that holds that file.</p>
+<p>The CLI reads and writes the table with your own AWS credentials, not with a role of Rudolph's. Rudolph's <code>docs/cli-iam.md</code> has an example policy for each of three roles: the read-only operator, for the commands that only read; the rule administrator, for every command, including those that write; and the deployer, which runs Terraform and is not needed for anything on this page. Each section below says which role its commands need.</p>
+<p>To check the setup, this prints your Mac's machine ID and, when the deployment can be read, what Rudolph sends that Mac:</p>
+{{with .Info}}<p><code class="cmd" tabindex="0">{{.}}</code></p>{{end}}
+
+<h2>Before you run anything</h2>
+<p>A command that writes shows what it is about to write and asks <code>Apply changes?</code>; answer <code>yes</code> or <code>ok</code> to apply it, and anything else changes nothing. The commands here that end in <code>--yes</code> apply without asking.</p>
+<p>To see first what a command would do, add <code>--dry-run</code>: it reads and checks as usual, prints what it would write, and writes nothing. It wins over <code>--yes</code>, so it can be added to the end of any command pasted from this page.</p>
+<p>Every change a command makes is recorded in the <a href="/admin/audit">audit trail</a> with your macOS user and host name, once the write has succeeded. A dry run or a declined prompt records nothing.</p>
+
+<h2>Commands that need your Mac</h2>
+<p>The web view only knows what Macs have uploaded. These two commands ask <code>santactl</code> on the Mac they are run on, so that Mac needs Santa installed.</p>
+<p>A rule for an application or binary on your Mac, without looking up its identifier: the CLI reads the file's signing ID from <code>santactl</code>, or with another <code>-t</code> its Team ID, binary hash or signing certificate (<code>teamid</code>, <code>binary</code>, <code>certificate</code>; a CDHash rule cannot be made from a file). Replace the path with the file's, and <code>allow</code> with <code>deny</code> to block it. It writes a rule, so it needs the rule administrator role.</p>
+{{with .RuleFromFile}}<p><code class="cmd" tabindex="0">{{.}}</code></p>{{end}}
+<p>Your Mac's machine ID, the configuration Rudolph sends it and what it last reported. It only reads, so the read-only operator role is enough.</p>
+{{with .Info}}<p><code class="cmd" tabindex="0">{{.}}</code></p>{{end}}
+
+<h2 id="bulk-rules">Bulk rules</h2>
+<p>Export every global rule to a file, edit it, and import it again. The file is CSV, or JSON when it is named <code>.json</code>. Machine rules and group rules are not exported. Exporting only reads, so the read-only operator role is enough for it.</p>
+{{with .Export}}<p><code class="cmd" tabindex="0">{{.}}</code></p>{{end}}
+<p>The Download CSV and Download JSON links on the <a href="/rules">Rules</a> page give the same file, in the same format, for up to {{.ExportMax}} rules; the CLI's export has no such limit.</p>
+<p>An import creates or replaces each global rule in the file and removes those whose policy is <code>REMOVE</code>. Rules that are not in the file are left as they are, and so are rules already stored exactly as the file has them. The <code>collect_allowed_events</code> column is for information: an import does not set it. Importing needs the rule administrator role. First see what it would do:</p>
+{{with .ImportDryRun}}<p><code class="cmd" tabindex="0">{{.}}</code></p>{{end}}
+<p>Then import:</p>
+{{with .Import}}<p><code class="cmd" tabindex="0">{{.}}</code></p>{{end}}
+
+<h2 id="retire">Retiring a Mac</h2>
+<p>When a Mac leaves the fleet, <code>machine forget</code> deletes what Rudolph stores for it: what it reported, its sync state, its configuration, its group memberships and its machine rules. Global rules, group rules and groups are not changed, and its events are not deleted: they expire on their own. It needs the rule administrator role.</p>
+<p>Remove the Santa profile from the Mac first, or wait until it has stopped syncing: a sync under way while the command runs can write some of its rows again. Running the command again once the Mac has stopped syncing cleans up.</p>
+{{if .Machine}}
+<p>For the Mac <a href="{{machineURL .Machine}}"><code>{{.Machine}}</code></a>, first see what would be deleted:</p>
+{{with .ForgetDryRun}}<p><code class="cmd" tabindex="0">{{.}}</code></p>{{end}}
+<p>Then delete it:</p>
+{{with .Forget}}<p><code class="cmd" tabindex="0">{{.}}</code></p>{{end}}
+{{else}}
+<p>Find the Mac under <a href="/machines">Machines</a> and follow the Retire this Mac link on its page: it comes back here with the commands for that Mac.</p>
+{{end}}
+
+<h2>After upgrading Rudolph</h2>
+<p>Two commands that Rudolph's upgrade notes ask for once, after an upgrade from a version older than the feature. Both write, so they need the rule administrator role, and both can safely be run again.</p>
+<p>Global rules written before the policy index existed are missing from the Rules page when it is filtered by policy. This adds them to the index. It reads the global rules only, not the whole table, changes nothing else about them, and applies without asking:</p>
+{{with .Backfill}}<p><code class="cmd" tabindex="0">{{.}}</code></p>{{end}}
+<p>The list of a group's Macs comes from an index that older versions did not keep. This rebuilds it for every group from each Mac's groups. It scans the whole table once, so on a large table it takes a while and costs a read of every row:</p>
+{{with .RebuildMembers}}<p><code class="cmd" tabindex="0">{{.}}</code></p>{{end}}
+
+<h2 id="maintenance">Maintenance</h2>
+<p>Both commands only read, so the read-only operator role is enough.</p>
+<p>The <a href="/admin/audit">audit trail</a> here shows the last 30 or {{.WebAuditDays}} days. The CLI reads up to {{.AuditDays}} days back, one partition for each day and never the whole table. It prints the newest 100 entries unless <code>--limit</code> asks for more:</p>
+{{with .Audit}}<p><code class="cmd" tabindex="0">{{.}}</code></p>{{end}}
+<details><summary>Looking for rows left by early versions of Rudolph (rarely needed)</summary>
+<p>Rarely needed: only a table first deployed with an early version of Rudolph can hold such rows, and nothing reads them. This lists them and changes nothing. It scans the whole table, which on a large table takes a while and costs a read of every row.</p>
+{{with .Repair}}<p><code class="cmd" tabindex="0">{{.}}</code></p>{{end}}
+</details>
+
+<h2>Not on this page</h2>
+<ul>
+  <li>The USB settings, <code>--block-usb-mount</code> and <code>--remount-usb-mode</code>: Santa's sync protocol has marked both deprecated since Santa 2026.8, in favour of its removable media policy, so the web view neither shows nor offers them.</li>
+  <li><code>config set</code>, which replaces a whole configuration at once: the <a href="/admin/config">Settings</a> page and each Mac's page show every setting and, with editing on, change one setting at a time.</li>
+  <li>Everything the pages already offer, as forms when editing is on and as commands to copy beside each row when it is off: rules, temporary client modes, groups, the fleet's holiday mode and the minimum Santa version.</li>
+</ul>
+{{end}}

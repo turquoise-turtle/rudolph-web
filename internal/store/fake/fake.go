@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/turquoise-turtle/rudolph-web/internal/store"
+	"github.com/turquoise-turtle/rudolph-web/internal/store/rudolphrules"
 )
 
 // Call is one recorded data-layer call.
@@ -29,11 +30,14 @@ type Call struct {
 }
 
 // Paginated reports whether the call was a paginated list query (as opposed to
-// a bounded point read such as GetMachine, ListGroups, one registry item, or
-// MachineUnknown, one Query of at most 1,000 markers).
+// a bounded point read such as GetMachine, ListGroups, one registry item,
+// FindRules, a GetItem per rule type, or MachineUnknown, one Query of at most
+// 1,000 markers; or ExportGlobalRules, which pages on its own up to its cap
+// and takes no page request).
 func (c Call) Paginated() bool {
 	switch c.Method {
-	case "GetMachine", "ListGroups", "GlobalClientMode", "GlobalConfig", "FleetSummary", "FleetHealthConfig", "MachineUnknown":
+	case "GetMachine", "ListGroups", "GlobalClientMode", "GlobalConfig", "FleetSummary", "FleetHealthConfig", "MachineUnknown",
+		"FindRules", "ExportGlobalRules":
 		return false
 	}
 	return true
@@ -396,6 +400,76 @@ func (s *Store) ListGlobalRules(_ context.Context, f store.RuleFilter, p store.P
 		keyed = append(keyed, keyedItem[store.Rule]{key: k, item: r})
 	}
 	return paginate(s.cursors, keyed, fingerprint("ListGlobalRules", "", f), p)
+}
+
+// FindRules implements store.RuleReader with the store's own check
+// (rudolphrules.CheckFind), so the fake refuses what DynamoDB's refuses. The
+// machine ID is matched as given, like the MachineRules#<id> partition.
+func (s *Store) FindRules(_ context.Context, target store.RuleTarget, ruleType store.RuleType, identifier string) ([]store.Rule, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.record(Call{Method: "FindRules", MachineID: target.MachineID, Filter: store.Rule{RuleType: ruleType, Identifier: identifier}}); err != nil {
+		return nil, err
+	}
+	target, finds, err := rudolphrules.CheckFind(target, ruleType, identifier)
+	if err != nil {
+		return nil, err
+	}
+	rules := s.globalRules
+	if target.Kind == store.TargetMachine {
+		rules = s.machineRules[target.MachineID]
+	}
+	var found []store.Rule
+	for _, f := range finds {
+		if r, ok := rules[ruleKey(store.Rule{RuleType: f.RuleType, Identifier: identifier})]; ok {
+			found = append(found, r)
+		}
+	}
+	return found, nil
+}
+
+// ExportGlobalRules implements store.RuleReader. The rules come in the order
+// of their DynamoDB sort keys (Binary#, CDHash#, Cert#, SigningID#, TeamID#,
+// then the identifier), not of the fake's own keys, because the export's
+// order is part of the file and the download is compared with Rudolph's byte
+// for byte.
+func (s *Store) ExportGlobalRules(_ context.Context, max int) ([]store.Rule, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.record(Call{Method: "ExportGlobalRules", Filter: max}); err != nil {
+		return nil, err
+	}
+	if max < 1 {
+		return nil, store.Invalid("export of at most %d rules", max)
+	}
+	if len(s.globalRules) > max {
+		return nil, store.ErrTooManyRules
+	}
+	type keyed struct {
+		sortKey string
+		rule    store.Rule
+	}
+	all := make([]keyed, 0, len(s.globalRules))
+	size := 0
+	for _, r := range s.globalRules {
+		rt, err := rudolphrules.RuleType(r.RuleType)
+		if err != nil {
+			return nil, fmt.Errorf("fake: exporting rule %q: %w", r.Identifier, err)
+		}
+		if !slices.Contains(store.Policies, r.Policy) {
+			return nil, fmt.Errorf("fake: exporting rule %q: unknown policy %q", r.Identifier, r.Policy)
+		}
+		if size += store.ExportSize(r); size > store.MaxExportBytes {
+			return nil, store.ErrTooManyRules
+		}
+		all = append(all, keyed{rudolphrules.SortKey(rt, r.Identifier), r})
+	}
+	slices.SortFunc(all, func(a, b keyed) int { return strings.Compare(a.sortKey, b.sortKey) })
+	out := make([]store.Rule, len(all))
+	for i, k := range all {
+		out[i] = k.rule
+	}
+	return out, nil
 }
 
 // ListGroups implements store.GroupReader.

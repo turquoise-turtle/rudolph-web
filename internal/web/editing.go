@@ -39,8 +39,6 @@ const (
 	// 90 days is a permanent exception that should say never (owner decision, 2026-12-02).
 	minMachineRuleExpiry = time.Hour
 	maxMachineRuleExpiry = 90 * 24 * time.Hour
-
-	auditWindow = 30 * 24 * time.Hour
 )
 
 // canEdit reports whether the page should show edit forms: editing is on and
@@ -584,12 +582,58 @@ type auditRow struct {
 	TargetURL string
 }
 
+// auditWindow is one of the windows the audit page offers.
+type auditWindow struct {
+	Days    int
+	URL     string
+	Current bool
+}
+
+// auditDays returns the window ?days= asks for: one of store.AuditWindowDays, the first when there is none. Any
+// other value is refused, not rounded to a window: the page would then show a different stretch of the trail than
+// its address says, and a longer window costs a Query for each of its days.
+func auditDays(q url.Values) (int, bool) {
+	values := q["days"]
+	if len(values) > 1 {
+		return 0, false
+	}
+	if len(values) == 0 || values[0] == "" {
+		return store.AuditWindowDays[0], true
+	}
+	for _, d := range store.AuditWindowDays {
+		if values[0] == strconv.Itoa(d) {
+			return d, true
+		}
+	}
+	return 0, false
+}
+
 func (s *server) audit(w http.ResponseWriter, r *http.Request) {
-	pr, nav, ok := s.pageRequest(w, r, r.URL.Query())
+	q := r.URL.Query()
+	days, ok := auditDays(q)
+	if !ok {
+		s.renderError(w, r, http.StatusBadRequest, "The audit trail shows the last 30 or 90 days. For older entries, up to 400 days back, use the Rudolph CLI.")
+		return
+	}
+	pr, nav, ok := s.pageRequest(w, r, q)
 	if !ok {
 		return
 	}
-	page, err := s.store.ListAuditPage(r.Context(), s.now().Add(-auditWindow), pr)
+	// The default window keeps the address it has always had; the other one is carried on every page link, and the
+	// store binds its cursors to it.
+	filters := url.Values{}
+	if days != store.AuditWindowDays[0] {
+		filters.Set("days", strconv.Itoa(days))
+	}
+	windows := make([]auditWindow, len(store.AuditWindowDays))
+	for i, d := range store.AuditWindowDays {
+		windows[i] = auditWindow{Days: d, URL: "/admin/audit", Current: d == days}
+		if i > 0 {
+			windows[i].URL += "?" + url.Values{"days": {strconv.Itoa(d)}}.Encode()
+		}
+	}
+	filter := store.AuditFilter{Since: s.now().Add(-time.Duration(days) * 24 * time.Hour), Days: days}
+	page, err := s.store.ListAuditPage(r.Context(), filter, pr)
 	if err != nil {
 		s.storeError(w, r, err)
 		return
@@ -615,8 +659,10 @@ func (s *server) audit(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, http.StatusOK, "audit", "Audit trail", "audit", struct {
 		Entries []auditRow
 		Days    int
+		Windows []auditWindow
+		CLIDays int
 		Pager   pager
-	}{rows, int(auditWindow / (24 * time.Hour)), links("/admin/audit", url.Values{}, nav, page.NextCursor)})
+	}{rows, days, windows, cliAuditDays, links("/admin/audit", filters, nav, page.NextCursor)})
 }
 
 // writeError maps a write's error to a response. Invalid input is the

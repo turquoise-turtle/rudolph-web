@@ -57,7 +57,32 @@ var (
 	ErrInvalidCursor = errors.New("store: invalid cursor")
 	// ErrInvalidArgument is returned for bad limits or unsupported filters.
 	ErrInvalidArgument = errors.New("store: invalid argument")
+	// ErrTooManyRules is returned by ExportGlobalRules when there are more
+	// global rules than it was asked to export at most, or they hold more than
+	// MaxExportBytes. Nothing is returned with it: half an export would import
+	// as if the other half had been removed from the file on purpose.
+	ErrTooManyRules = errors.New("store: too many global rules to export")
 )
+
+// MaxExportRules is the most global rules the web view exports in one
+// download. The download is built in one Lambda invocation: ten thousand
+// ordinary rules (a hash and a short description; one in ten with a message
+// and a URL) are eleven Queries and about 1.6 MB of CSV or 2.3 MB of JSON,
+// well inside the function's 10 seconds and Lambda's 6 MB response. Beyond
+// that, `rudolph rules export` has no such limits.
+const MaxExportRules = 10000
+
+// MaxExportBytes bounds the text of the rules ExportGlobalRules returns (the
+// bytes of their string fields). A rule can hold a 16 KB CEL expression, so
+// the rule count alone bounds neither the memory the export takes nor its
+// Queries; rules of more than this could not fit the response anyway.
+const MaxExportBytes = 5 << 20
+
+// ExportSize is what a rule counts towards MaxExportBytes.
+func ExportSize(r Rule) int {
+	return len(r.RuleType) + len(r.Policy) + len(r.Identifier) + len(r.CustomMessage) + len(r.CustomURL) +
+		len(r.EventDetailButtonLabel) + len(r.NotificationAppName) + len(r.CELExpr) + len(r.Description)
+}
 
 // PageRequest asks for at most Limit items after Cursor ("" = first page).
 type PageRequest struct {
@@ -572,6 +597,24 @@ type MachineReader interface {
 type RuleReader interface {
 	// ListGlobalRules returns rules in PK=GlobalRules, in SK order.
 	ListGlobalRules(ctx context.Context, f RuleFilter, p PageRequest) (Page[Rule], error)
+	// FindRules returns the global rules (TargetGlobal) or one Mac's machine
+	// rules (TargetMachine, by its stored machine ID) with the identifier: of
+	// ruleType, or with ruleType "" of every type the identifier has the
+	// shape of, in the order of RuleTypes. It is point reads only: one
+	// GetItem per rule type asked for, never a Query. No such rule is an
+	// empty result. ErrInvalidArgument, before any read, for an identifier
+	// that is not one of the type (or of any type), an unknown type, a group
+	// target and a machine ID that is not a UUID
+	// (rudolphrules.CheckFind is the check).
+	FindRules(ctx context.Context, target RuleTarget, ruleType RuleType, identifier string) ([]Rule, error)
+	// ExportGlobalRules returns every rule in PK=GlobalRules in SK order,
+	// the order of `rudolph rules export`, reading the partition with paged
+	// Queries. With more than max rules, or more than MaxExportBytes of
+	// them, it returns ErrTooManyRules and no rules, having read no more
+	// than it took to know. A rule whose type or policy has no name is an
+	// error: it could not be written in the export's format. max below 1 is
+	// ErrInvalidArgument.
+	ExportGlobalRules(ctx context.Context, max int) ([]Rule, error)
 }
 
 // GroupReader reads device groups and their rules.
@@ -613,14 +656,44 @@ type AuditEntry struct {
 // MaxAuditEntries is the most entries one ListAudit returns.
 const MaxAuditEntries = 1000
 
+// AuditWindowDays are the windows the audit page offers, shortest first; the
+// first is its default.
+var AuditWindowDays = []int{30, 90}
+
+// MaxAuditWindowDays is the longest window ListAuditPage reads. Rudolph
+// queries one partition per day, so a page of a quiet trail costs up to this
+// many Queries; `rudolph audit` reads further back (400 days).
+const MaxAuditWindowDays = 90
+
+// AuditFilter is the window of the audit trail a page is read from: the
+// entries recorded at or after Since, which the caller works out from its
+// clock as Days days ago. Since moves between two pages of one listing, so
+// the cursor is bound to Days instead: a cursor issued for one window is
+// ErrInvalidCursor in another, and cannot be used to read further back than
+// the window it was issued for allows.
+type AuditFilter struct {
+	Since time.Time
+	Days  int
+}
+
+// Validate refuses a window outside 1..MaxAuditWindowDays.
+func (f AuditFilter) Validate() error {
+	if f.Days < 1 || f.Days > MaxAuditWindowDays {
+		return Invalid("audit window of %d days outside 1..%d", f.Days, MaxAuditWindowDays)
+	}
+	return nil
+}
+
 // AuditReader reads Rudolph's audit trail. It is a read, not part of Writer,
 // because admins see who changed what (with the CLI as well as the web view)
 // whether or not editing is on.
 type AuditReader interface {
 	// ListAuditPage returns one page (1..MaxPageSize entries) of the audit
-	// entries recorded at or after since, newest first, with a signed cursor
-	// to the next page. A cursor issued for another list is ErrInvalidCursor.
-	ListAuditPage(ctx context.Context, since time.Time, p PageRequest) (Page[AuditEntry], error)
+	// entries recorded at or after f.Since, newest first, with a signed cursor
+	// to the next page. A cursor issued for another list, or for a window of
+	// other than f.Days days, is ErrInvalidCursor; a window f.Validate
+	// refuses is ErrInvalidArgument.
+	ListAuditPage(ctx context.Context, f AuditFilter, p PageRequest) (Page[AuditEntry], error)
 }
 
 // Reader is everything the web layer reads.
@@ -690,6 +763,14 @@ func (Unavailable) ListFileAccessEvents(context.Context, FileAccessEventFilter, 
 	return Page[FileAccessEvent]{}, ErrUnavailable
 }
 
-func (Unavailable) ListAuditPage(context.Context, time.Time, PageRequest) (Page[AuditEntry], error) {
+func (Unavailable) FindRules(context.Context, RuleTarget, RuleType, string) ([]Rule, error) {
+	return nil, ErrUnavailable
+}
+
+func (Unavailable) ExportGlobalRules(context.Context, int) ([]Rule, error) {
+	return nil, ErrUnavailable
+}
+
+func (Unavailable) ListAuditPage(context.Context, AuditFilter, PageRequest) (Page[AuditEntry], error) {
 	return Page[AuditEntry]{}, ErrUnavailable
 }

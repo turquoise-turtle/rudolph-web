@@ -146,6 +146,9 @@ type server struct {
 	now      func() time.Time
 	log      *slog.Logger
 	pages    map[string]*template.Template
+	// cli builds the commands of /admin/cli with the deployment's cli_env; the other pages' commands are template
+	// functions over the same builder (cliFuncs).
+	cli clicmd.Builder
 
 	topListStaleAfter time.Duration
 	fleetStaleAfter   time.Duration
@@ -196,7 +199,8 @@ func New(opts Options) (http.Handler, error) {
 	// The copy-and-paste commands are for deployments where the web view cannot make the change itself; with editing
 	// on no page shows them, to admins or viewers (owner decision, 2026-12-08).
 	showCLI := opts.Writer == nil
-	pages, err := parseTemplates(cliFuncs(clicmd.New(opts.CLIEnv)), template.FuncMap{"showCLI": func() bool { return showCLI }})
+	cli := clicmd.New(opts.CLIEnv)
+	pages, err := parseTemplates(cliFuncs(cli), template.FuncMap{"showCLI": func() bool { return showCLI }})
 	if err != nil {
 		return nil, err
 	}
@@ -207,6 +211,7 @@ func New(opts Options) (http.Handler, error) {
 		now:      opts.Now,
 		log:      opts.Logger,
 		pages:    pages,
+		cli:      cli,
 
 		topListStaleAfter: opts.TopListStaleAfter,
 		fleetStaleAfter:   opts.FleetStaleAfter,
@@ -273,6 +278,15 @@ func New(opts Options) (http.Handler, error) {
 	// Reading the settings needs no writes, so admins see them with editing
 	// off too, like the audit trail.
 	mux.Handle("GET /admin/config", admin(s.globalConfig))
+	// The CLI reference is for what the web view cannot do with editing on either (a rule from a file on the admin's
+	// own Mac, bulk rules, retiring a Mac, maintenance), so unlike the pages' own commands it does not go away then.
+	mux.Handle("GET /admin/cli", admin(s.cliPage))
+	// A download of every global rule is a read like the rule list, but of all of it at once and in a form made to
+	// be carried off, so it is the admins' alone. It is a GET of data, not a page: the session cookie is SameSite=Lax
+	// and the response carries no CORS headers, so another site can at most send an admin's browser here to save the
+	// file to that admin's own disk, never read it.
+	mux.Handle("GET /admin/rules/export.csv", admin(s.exportRulesCSV))
+	mux.Handle("GET /admin/rules/export.json", admin(s.exportRulesJSON))
 	if s.writer != nil {
 		// Every POST passes the cross-origin protection below before it gets
 		// here, and only an admin's reaches the handler.
@@ -482,6 +496,8 @@ var funcs = template.FuncMap{
 		return u, nil
 	},
 	"machineURL": func(id string) string { return "/machines/" + url.PathEscape(id) },
+	// The retire section of /admin/cli with its commands filled in for this Mac.
+	"retireURL": func(id string) string { return "/admin/cli?" + url.Values{"machine": {id}}.Encode() + "#retire" },
 	"eventsForMachineURL": func(id string) string {
 		return "/events?" + url.Values{"machine": {id}}.Encode()
 	},

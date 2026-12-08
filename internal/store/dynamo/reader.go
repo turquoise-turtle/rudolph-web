@@ -19,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/turquoise-turtle/rudolph-web/internal/store"
+	"github.com/turquoise-turtle/rudolph-web/internal/store/rudolphrules"
 )
 
 // ReadAPI is the DynamoDB calls the reader makes: every page is a bounded
@@ -211,6 +212,9 @@ func (s *Store) ListGroupRules(ctx context.Context, group string, p store.PageRe
 	}, p)
 }
 
+// pkGlobalRules is the partition of the global rules.
+const pkGlobalRules = "GlobalRules"
+
 // ruleTypePrefixes are the SK prefixes Rudolph gives each rule type.
 // Certificates are "Cert#", not "Certificate#".
 var ruleTypePrefixes = map[store.RuleType]string{
@@ -235,7 +239,7 @@ func (s *Store) ListGlobalRules(ctx context.Context, f store.RuleFilter, p store
 	}
 	q := ruleQuery{
 		method:    "ListGlobalRules",
-		partition: "GlobalRules",
+		partition: pkGlobalRules,
 		ruleType:  f.RuleType,
 		skPrefix:  prefix,
 	}
@@ -251,6 +255,101 @@ func (s *Store) ListGlobalRules(ctx context.Context, f store.RuleFilter, p store
 		q.policyNum = strconv.FormatInt(n, 10)
 	}
 	return s.queryRules(ctx, q, p)
+}
+
+// FindRules implements store.RuleReader with one GetItem per rule type the
+// identifier can be of: a search by identifier knows the whole key, so it
+// needs no Query, and costs the same however many rules there are.
+func (s *Store) FindRules(ctx context.Context, target store.RuleTarget, ruleType store.RuleType, identifier string) ([]store.Rule, error) {
+	target, finds, err := rudolphrules.CheckFind(target, ruleType, identifier)
+	if err != nil {
+		return nil, err
+	}
+	partition := pkGlobalRules
+	if target.Kind == store.TargetMachine {
+		partition = "MachineRules#" + target.MachineID
+	}
+	now := s.now()
+	var found []store.Rule
+	for _, f := range finds {
+		out, err := s.client.GetItem(ctx, &dynamodb.GetItemInput{
+			TableName: aws.String(s.table),
+			Key: map[string]types.AttributeValue{
+				"PK": &types.AttributeValueMemberS{Value: partition},
+				"SK": &types.AttributeValueMemberS{Value: f.SortKey},
+			},
+			ConsistentRead: consistentRead(ctx),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("dynamo: reading %s: %w", partition, err)
+		}
+		if len(out.Item) == 0 {
+			continue
+		}
+		r, err := decodeStoredRule(out.Item, now)
+		if err != nil {
+			return nil, err
+		}
+		found = append(found, r)
+	}
+	return found, nil
+}
+
+// exportPageLimit is the most rules one Query of an export asks for. A page
+// also ends at DynamoDB's 1 MB, which a thousand ordinary rules stay under.
+const exportPageLimit = 1000
+
+// ExportGlobalRules implements store.RuleReader. Every Query asks for no
+// more rules than are still needed to know whether there are more than max,
+// so a table far over the cap costs one rule more than the cap, not the
+// whole partition.
+func (s *Store) ExportGlobalRules(ctx context.Context, max int) ([]store.Rule, error) {
+	if max < 1 {
+		return nil, store.Invalid("export of at most %d rules", max)
+	}
+	now := s.now()
+	var (
+		rules []store.Rule
+		size  int
+		start map[string]types.AttributeValue
+	)
+	for {
+		out, err := s.client.Query(ctx, &dynamodb.QueryInput{
+			TableName:              aws.String(s.table),
+			KeyConditionExpression: aws.String("PK = :pk"),
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":pk": &types.AttributeValueMemberS{Value: pkGlobalRules},
+			},
+			Limit:             aws.Int32(int32(min(exportPageLimit, max+1-len(rules)))),
+			ScanIndexForward:  aws.Bool(true),
+			ExclusiveStartKey: start,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("dynamo: exporting %s: %w", pkGlobalRules, err)
+		}
+		for _, it := range out.Items {
+			if len(rules) == max {
+				return nil, store.ErrTooManyRules
+			}
+			r, err := decodeStoredRule(it, now)
+			if err != nil {
+				return nil, err
+			}
+			// The list pages show such a rule as UNKNOWN(n); the file has no
+			// way to write it that an import would read.
+			if !slices.Contains(store.RuleTypes, r.RuleType) || !slices.Contains(store.Policies, r.Policy) {
+				return nil, fmt.Errorf("dynamo: exporting rule %q: type %s and policy %s cannot be written to a rules file", r.Identifier, r.RuleType, r.Policy)
+			}
+			if size += store.ExportSize(r); size > store.MaxExportBytes {
+				return nil, store.ErrTooManyRules
+			}
+			rules = append(rules, r)
+		}
+		if len(out.LastEvaluatedKey) == 0 {
+			return rules, nil
+		}
+		start = out.LastEvaluatedKey
+	}
 }
 
 // Rudolph sets GlobalRulePolicy, a copy of Policy, on global rule rows only,

@@ -13,9 +13,14 @@
       {{range .Policies}}<option value="{{verbatim .}}"{{if eq . $.Filter.Policy}} selected{{end}}>{{.}}</option>{{end}}
     </select>
   </label>
+  <label>Identifier
+    <input name="identifier" maxlength="300" size="44" autocomplete="off" spellcheck="false" value="{{verbatim .Search.Identifier}}">
+  </label>
   <button type="submit">Filter</button>
   <a href="/rules">Clear</a>
 </form>
+<p class="hint">With an identifier (a SHA-256, CDHash, Team ID or signing ID, whole and exact), the page shows the global rules that have it, of the type chosen or of every type, with every field.</p>
+{{if .IsAdmin}}<p>Every global rule as a file: <a href="/admin/rules/export.csv">Download CSV</a> · <a href="/admin/rules/export.json">Download JSON</a> <span class="hint">(the format of <code>rudolph rules export</code>, which <code>rudolph rules import</code> reads; up to {{.ExportMax}} rules; machine and group rules are not included)</span></p>{{end}}
 <p class="hint">A rule with the CEL policy decides with its expression each time the binary runs: see <a href="/rules/cel">CEL rules</a> for what one can use, examples and a place to try one.</p>
 {{if .Edit.On}}{{if not .AllEventUpload}}<p class="hint"><strong>Note:</strong> {{if .GlobalUnread}}the global configuration could not be read to check EnableAllEventUpload.{{else}}the global configuration does not turn on EnableAllEventUpload.{{end}} Santa uploads allowed executions only with it, so a rule collecting allowed executions stores nothing from a Mac unless its own configuration turns it on.</p>{{end}}{{end}}
 {{if .Rules}}
@@ -41,9 +46,15 @@
 </tbody>
 </table>
 </div>
+{{else if .Search.On}}
+<p>No rule found with the identifier <code>{{.Search.Identifier}}</code>{{with .Search.RuleType}} and the type {{.}}{{end}}{{with .Filter.Policy}} and the policy {{.}}{{end}}. A search matches the whole identifier exactly, as Rudolph stores it.</p>
 {{else}}
 <p>No rules match.</p>
 {{end}}
+{{if .Search.On}}{{range .Rules}}
+<h2>Every field of {{.RuleType}} <code>{{.Identifier}}</code></h2>
+{{template "rulefields" .}}
+{{end}}{{end}}
 {{template "pager" .Pager}}
 {{if .Edit.On}}{{template "addrule" (addRuleForm "Add a global rule" "global" "" .Edit)}}{{end}}
 {{end}}
