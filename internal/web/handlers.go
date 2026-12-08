@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/turquoise-turtle/rudolph-web/internal/auth"
 	"github.com/turquoise-turtle/rudolph-web/internal/store"
 	"github.com/turquoise-turtle/rudolph-web/internal/store/rudolphrules"
 )
@@ -96,6 +97,11 @@ func (s *server) machineDetail(w http.ResponseWriter, r *http.Request) {
 		s.storeError(w, r, err)
 		return
 	}
+	// The Mac's rules are still listed under a search: the page compares them with its groups' rules.
+	search, ok := s.findRules(w, r, store.RuleTarget{Kind: store.TargetMachine, MachineID: machine.MachineID}, r.URL.Query())
+	if !ok {
+		return
+	}
 	pr, nav, ok := s.pageRequest(w, r, r.URL.Query())
 	if !ok {
 		return
@@ -134,6 +140,7 @@ func (s *server) machineDetail(w http.ResponseWriter, r *http.Request) {
 		title = machine.MachineID
 	}
 	edit := s.editForms(r)
+	sess, _ := auth.SessionFromContext(r.Context())
 	var groupForms machineGroupForms
 	if edit.On && !groupsUnread {
 		groupForms = machineGroupFormsOf(registered, machine)
@@ -164,7 +171,14 @@ func (s *server) machineDetail(w http.ResponseWriter, r *http.Request) {
 		// RulesPaged: the Mac's rules run over several pages, so only the
 		// ones on this page were compared with its groups' rules.
 		RulesPaged bool
+		Search     ruleSearch
+		RuleTypes  []store.RuleType
+		// IsAdmin: retiring a Mac is done with the CLI, which only admins are sent to, with editing on or off.
+		IsAdmin bool
 	}{
+		Search:              search,
+		RuleTypes:           store.RuleTypes,
+		IsAdmin:             sess.HasRole(auth.RoleAdmin),
 		Machine:             machine,
 		MinVersion:          s.minVersionInForce(r.Context()),
 		Inherited:           inherited,
@@ -385,16 +399,33 @@ func (s *server) rules(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, http.StatusBadRequest, "Unknown policy.")
 		return
 	}
-	pr, nav, ok := s.pageRequest(w, r, q)
+	search, ok := s.findRules(w, r, store.RuleTarget{Kind: store.TargetGlobal}, q)
 	if !ok {
 		return
 	}
-	page, err := s.store.ListGlobalRules(r.Context(), filter, pr)
-	if err != nil {
-		s.storeError(w, r, err)
-		return
+	var page store.Page[store.Rule]
+	var nav pageNav
+	if search.On {
+		// A search knows the rules' keys, so it reads no page of the list. The policy filter still applies to what
+		// it finds, as the form sends both.
+		for _, rule := range search.Found {
+			if filter.Policy == "" || rule.Policy == filter.Policy {
+				page.Items = append(page.Items, rule)
+			}
+		}
+	} else {
+		var pr store.PageRequest
+		if pr, nav, ok = s.pageRequest(w, r, q); !ok {
+			return
+		}
+		var err error
+		if page, err = s.store.ListGlobalRules(r.Context(), filter, pr); err != nil {
+			s.storeError(w, r, err)
+			return
+		}
 	}
 	edit := s.editForms(r)
+	sess, _ := auth.SessionFromContext(r.Context())
 	// Only admins can turn collection on, so only they need to know whether
 	// Macs upload allowed executions; viewers' pages cost no extra read.
 	var allEventUpload, globalUnread bool
@@ -410,7 +441,14 @@ func (s *server) rules(w http.ResponseWriter, r *http.Request) {
 		Edit           editForms
 		AllEventUpload bool
 		GlobalUnread   bool
+		Search         ruleSearch
+		// IsAdmin: the downloads are the admins', with editing on or off.
+		IsAdmin   bool
+		ExportMax string
 	}{
+		Search:         search,
+		IsAdmin:        sess.HasRole(auth.RoleAdmin),
+		ExportMax:      thousands(store.MaxExportRules),
 		Filter:         filter,
 		RuleTypes:      store.RuleTypes,
 		Policies:       store.Policies,

@@ -1,6 +1,7 @@
 // Package clicmd builds Rudolph CLI commands for operators to copy from the web
 // view. The strings are a contract with Rudolph's CLI: Rudolph runs every line of
-// testdata/webcontract/cli-examples.txt as a dry run through its command tree.
+// testdata/webcontract/cli-examples.txt through its command tree (a read as it
+// is, a write as a dry run, a command that needs santactl parsed only).
 //
 // Identifiers come from Macs, so each is checked against its type's shape and no
 // command is built for one that does not fit; every argument from a Mac is
@@ -10,6 +11,7 @@ package clicmd
 import (
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/airbnb/rudolph/pkg/model/fleethealth"
@@ -28,7 +30,15 @@ var (
 	plainReleaseRe = regexp.MustCompile(`^[0-9.]+$`)
 	// The environment name is written unquoted after ENV=, so it must not need quoting.
 	envRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+	// A rules file is named by the page, never by a person, and is written
+	// unquoted: a plain name in the working directory, .csv or .json as the
+	// CLI tells the format from the extension.
+	rulesFileRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.(csv|json)$`)
 )
+
+// maxAuditDays is how far back `rudolph audit` reads (Rudolph's
+// audit.MaxLookback, 400 days); it refuses an older --since.
+const maxAuditDays = 400
 
 // Builder renders commands for one Rudolph environment.
 type Builder struct {
@@ -264,4 +274,107 @@ func (b Builder) FleetMinSantaVersion(version string) (string, bool) {
 		checked = quote(checked)
 	}
 	return b.join("fleet", "min-santa-version", checked, "--yes")
+}
+
+// ruleTypeName is the CLI's name for t.
+func ruleTypeName(t store.RuleType) (string, bool) {
+	switch t {
+	case store.RuleTypeBinary:
+		return "binary", true
+	case store.RuleTypeCertificate:
+		return "certificate", true
+	case store.RuleTypeCDHash:
+		return "cdhash", true
+	case store.RuleTypeTeamID:
+		return "teamid", true
+	case store.RuleTypeSigningID:
+		return "signingid", true
+	}
+	return "", false
+}
+
+// Info shows what the CLI is pointed at and, on a Mac running Santa, that
+// Mac's own state.
+func (b Builder) Info() (string, bool) { return b.join("info") }
+
+// RuleFromFile creates a rule (verb "allow" or "deny") for the application
+// or binary at path on the Mac the command is run on: the CLI asks santactl
+// there for the identifier of type t, which cannot be a CDHash (the CLI
+// refuses one with a file). The path is quoted whatever it holds.
+// Only an absolute path builds a command: a relative one would depend on
+// where the command is pasted, and one starting with a dash would be read as
+// an option. One with a character a page cannot show builds nothing either,
+// as the copied command would not name the file the page appears to.
+func (b Builder) RuleFromFile(verb string, t store.RuleType, path string, tg Target) (string, bool) {
+	if verb != "allow" && verb != "deny" {
+		return "", false
+	}
+	typ, ok := ruleTypeName(t)
+	if !ok || t == store.RuleTypeCDHash || !strings.HasPrefix(path, "/") || strings.IndexFunc(path, textsafe.Invisible) >= 0 {
+		return "", false
+	}
+	target, ok := targetArgs(tg, true)
+	if !ok {
+		return "", false
+	}
+	return b.join("rule", verb, "-t", typ, "-f", quote(path), target, "--yes")
+}
+
+// RulesExport writes the global rules to file, CSV or JSON by its extension.
+func (b Builder) RulesExport(file string) (string, bool) {
+	if !rulesFileRe.MatchString(file) {
+		return "", false
+	}
+	return b.join("rules", "export", "-f", file)
+}
+
+// RulesImport creates or replaces the global rules in file; with dryRun it
+// only lists what the import would do.
+func (b Builder) RulesImport(file string, dryRun bool) (string, bool) {
+	if !rulesFileRe.MatchString(file) {
+		return "", false
+	}
+	return b.join("rules", "import", "-f", file, approval(dryRun))
+}
+
+// MachineForget removes everything Rudolph stores about one Mac; with dryRun
+// it only lists what would be removed. The machine ID may be in either case:
+// the CLI finds the spelling it is stored under.
+func (b Builder) MachineForget(machineID string, dryRun bool) (string, bool) {
+	if !validMachine(machineID) {
+		return "", false
+	}
+	return b.join("machine", "forget", "--machine", quote(machineID), approval(dryRun))
+}
+
+// approval is the flag that makes a writing command list what it would do,
+// or do it without asking.
+func approval(dryRun bool) string {
+	if dryRun {
+		return "--dry-run"
+	}
+	return "--yes"
+}
+
+// BackfillPolicyIndex adds the policy index attribute to global rules written
+// before it existed. It asks nothing and can be run again.
+func (b Builder) BackfillPolicyIndex() (string, bool) {
+	return b.join("rules", "backfill-policy-index")
+}
+
+// RebuildGroupMembers rebuilds the index of each group's Macs.
+func (b Builder) RebuildGroupMembers() (string, bool) {
+	return b.join("group", "members", "--rebuild", "--yes")
+}
+
+// Repair checks the table for rows left behind by interrupted writes; as
+// built here it reports and changes nothing.
+func (b Builder) Repair() (string, bool) { return b.join("repair") }
+
+// AuditSince lists the audit trail of the last days days, at most 400.
+func (b Builder) AuditSince(days int) (string, bool) {
+	if days < 1 || days > maxAuditDays {
+		return "", false
+	}
+	return b.join("audit", "--since", strconv.Itoa(days)+"d")
 }

@@ -28,30 +28,39 @@ func (s *Store) ListAudit(ctx context.Context, since time.Time, limit int) ([]st
 	return auditEntries(entries), nil
 }
 
-// auditListing is the fingerprint of audit cursors. It leaves out since,
-// which moves with the clock between pages; Rudolph's cursor is a position
-// in the trail, valid for any since.
-const auditListing = `["ListAuditPage"]`
+// auditListing is the fingerprint of an audit cursor. It leaves out Since,
+// which moves with the clock between pages (Rudolph's cursor is a position
+// in the trail, valid for any since), and carries the window's days instead,
+// so a cursor from the 30-day pages cannot be sent on to page the 90-day
+// window. Cursors issued before the window was part of it (`["ListAuditPage"]`)
+// no longer verify and are refused like any other foreign cursor.
+func auditListing(days int) string {
+	return fmt.Sprintf(`["ListAuditPage",%d]`, days)
+}
 
 // ListAuditPage implements store.AuditReader with Rudolph's
 // audit.ListPageContext.
 // Rudolph's cursor is unsigned, so it travels inside the store's signed
 // cursor and is only handed back to Rudolph once the signature checks out.
-func (s *Store) ListAuditPage(ctx context.Context, since time.Time, p store.PageRequest) (store.Page[store.AuditEntry], error) {
+func (s *Store) ListAuditPage(ctx context.Context, f store.AuditFilter, p store.PageRequest) (store.Page[store.AuditEntry], error) {
 	if err := checkLimit(p); err != nil {
 		return store.Page[store.AuditEntry]{}, err
 	}
+	if err := f.Validate(); err != nil {
+		return store.Page[store.AuditEntry]{}, err
+	}
+	listing := auditListing(f.Days)
 	var after string
 	if p.Cursor != "" {
 		var err error
-		if after, err = s.cursors.Decode(auditListing, p.Cursor); err != nil {
+		if after, err = s.cursors.Decode(listing, p.Cursor); err != nil {
 			return store.Page[store.AuditEntry]{}, err
 		}
 		if after == "" {
 			return store.Page[store.AuditEntry]{}, store.ErrInvalidCursor
 		}
 	}
-	entries, next, err := audit.ListPageContext(ctx, s.client, s.table, since, p.Limit, after)
+	entries, next, err := audit.ListPageContext(ctx, s.client, s.table, f.Since, p.Limit, after)
 	if errors.Is(err, audit.ErrInvalidCursor) {
 		// Signed by this store but refused by Rudolph: dated after tomorrow
 		// because of clock skew, or from an older cursor format.
@@ -62,7 +71,7 @@ func (s *Store) ListAuditPage(ctx context.Context, since time.Time, p store.Page
 	}
 	page := store.Page[store.AuditEntry]{Items: auditEntries(entries)}
 	if next != "" {
-		if page.NextCursor, err = s.cursors.Encode(auditListing, next); err != nil {
+		if page.NextCursor, err = s.cursors.Encode(listing, next); err != nil {
 			return store.Page[store.AuditEntry]{}, err
 		}
 	}

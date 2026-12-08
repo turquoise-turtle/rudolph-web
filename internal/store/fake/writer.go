@@ -203,20 +203,25 @@ func (s *Store) ListAudit(_ context.Context, since time.Time, limit int) ([]stor
 
 // ListAuditPage implements store.AuditReader. An entry's key is its place in
 // the trail counted from the oldest, so a cursor stays on the same entry as
-// newer ones are recorded.
-func (s *Store) ListAuditPage(_ context.Context, since time.Time, p store.PageRequest) (store.Page[store.AuditEntry], error) {
+// newer ones are recorded. The cursor is bound to the window's days, not to
+// Since, which moves with the caller's clock.
+func (s *Store) ListAuditPage(_ context.Context, f store.AuditFilter, p store.PageRequest) (store.Page[store.AuditEntry], error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.record(Call{Method: "ListAuditPage", Page: p}); err != nil {
+	if err := s.record(Call{Method: "ListAuditPage", Filter: f, Page: p}); err != nil {
 		return store.Page[store.AuditEntry]{}, err
 	}
+	if err := f.Validate(); err != nil {
+		return store.Page[store.AuditEntry]{}, err
+	}
+	since := f.Since
 	var keyed []keyedItem[store.AuditEntry]
 	for i := len(s.audit) - 1; i >= 0; i-- {
 		if !s.audit[i].Time.Before(since) {
 			keyed = append(keyed, keyedItem[store.AuditEntry]{key: fmt.Sprintf("%020d", math.MaxInt64-i), item: s.audit[i]})
 		}
 	}
-	return paginate(s.cursors, keyed, fingerprint("ListAuditPage", "", nil), p)
+	return paginate(s.cursors, keyed, fingerprint("ListAuditPage", "", f.Days), p)
 }
 
 // AddAuditEntry adds an entry to the audit trail as if another writer, such

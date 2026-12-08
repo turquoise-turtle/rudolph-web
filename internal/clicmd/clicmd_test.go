@@ -83,6 +83,8 @@ func TestBuilderRendersExactlyTheContractExamples(t *testing.T) {
 		must(t)(b.Rule("allow", store.RuleTypeTeamID, "ABCDE12345", clicmd.Machine(machine, "24h"))),
 		must(t)(b.Rule("allow", store.RuleTypeCDHash, "ffeeddccbbaa99887766554433221100ffeeddcc", clicmd.Machine(machine, "24h"))),
 	}
+	// The "Useful CLI commands" page, /admin/cli (cli_page_test.go).
+	got = append(got, cliPageCommands(t, b)...)
 	want := examples(t)
 	sort.Strings(got)
 	sort.Strings(want)

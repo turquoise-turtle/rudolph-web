@@ -31,7 +31,7 @@
 </dl>
 </section>
 <p class="hint">Client mode (reported) is what the Mac reported at its last preflight, before applying that sync. Client mode (configured) is what Rudolph sends: the machine config's mode; when the machine config sets none, the strictest mode of the Mac's groups (LOCKDOWN, then STANDALONE, then MONITOR), or the global config's when none of its groups has one; a temporary mode takes their place while it lasts.</p>
-<p><a href="{{eventsForMachineURL .MachineID}}">Events for this machine</a> · <a href="{{fileAccessEventsForMachineURL .MachineID}}">File access events for this machine</a></p>
+<p><a href="{{eventsForMachineURL .MachineID}}">Events for this machine</a> · <a href="{{fileAccessEventsForMachineURL .MachineID}}">File access events for this machine</a>{{if $.IsAdmin}} · <a href="{{retireURL .MachineID}}">Retire this Mac</a>{{end}}</p>
 <p>Unknown binaries: {{if $.Unknown.Unread}}the figure could not be read. <a href="{{$.Unknown.URL}}">List them</a>{{else}}<a href="{{$.Unknown.URL}}">{{$.Unknown.Last30}}{{if $.Unknown.More}}+{{end}} in the last 30 days, {{$.Unknown.Last7}}{{if $.Unknown.More}}+{{end}} in the last 7</a>{{end}} <span class="muted">(binaries no rule decided, by the day the Mac last uploaded an execution of them; counted now, not by the fleet job)</span></p>
 {{if showCLI}}{{with cliConfigGet .MachineID}}
 <details class="cmds"><summary>Rudolph CLI commands for this Mac</summary><ul>
@@ -166,6 +166,27 @@
 {{end}}
 {{end}}
 <h2>Machine-specific rules</h2>
+<form class="filters" method="get" action="{{machineURL .Machine.MachineID}}">
+  <label>Find a rule of this Mac by its identifier
+    <input name="identifier" maxlength="300" size="44" autocomplete="off" spellcheck="false" value="{{verbatim .Search.Identifier}}">
+  </label>
+  <label>Type
+    <select name="type">
+      <option value="">Any</option>
+      {{range .RuleTypes}}<option value="{{verbatim .}}"{{if eq . $.Search.RuleType}} selected{{end}}>{{.}}</option>{{end}}
+    </select>
+  </label>
+  <button type="submit">Find</button>
+  {{if .Search.On}}<a href="{{machineURL .Machine.MachineID}}">Clear</a>{{end}}
+</form>
+{{if .Search.On}}
+{{range .Search.Found}}
+<h3>Found: {{.RuleType}} <code>{{.Identifier}}</code></h3>
+{{template "rulefields" .}}
+{{else}}
+<p>No rule found on this Mac with the identifier <code>{{.Search.Identifier}}</code>{{with .Search.RuleType}} and the type {{.}}{{end}}. A search matches the whole identifier exactly, and only this Mac's own rules: not global rules or its groups' rules.</p>
+{{end}}
+{{end}}
 {{if .Rules}}
 <div class="scroll">
 <table>

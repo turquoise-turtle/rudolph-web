@@ -17,6 +17,7 @@ import (
 
 	"github.com/turquoise-turtle/rudolph-web/internal/santacel"
 	"github.com/turquoise-turtle/rudolph-web/internal/store"
+	"github.com/turquoise-turtle/rudolph-web/internal/textsafe"
 )
 
 // RuleType converts a rule type to Rudolph's.
@@ -233,6 +234,81 @@ func CheckExisting(target store.RuleTarget, ruleType store.RuleType, identifier 
 		return Remove{}, store.Invalid("identifier %q is not a valid %s identifier", identifier, ruleType)
 	}
 	return Remove{Target: target, RuleType: rt, Identifier: identifier, SortKey: rules.RuleSortKeyFromTypeIdentifier(identifier, rt)}, nil
+}
+
+// SortKey is the sort key Rudolph stores a rule under, in any of its rule
+// partitions: the order rules are listed and exported in.
+func SortKey(t types.RuleType, identifier string) string {
+	return rules.RuleSortKeyFromTypeIdentifier(identifier, t)
+}
+
+// Find is one point read of a rule search: a rule type and the sort key of
+// the rule with the identifier searched for.
+type Find struct {
+	RuleType store.RuleType
+	SortKey  string
+}
+
+// maxFindIdentifier is longer than any identifier Rudolph stores (a signing
+// ID is the longest), so nothing longer needs to be matched against five
+// expressions.
+const maxFindIdentifier = 512
+
+// CheckFind checks a search for rules by identifier and returns the target
+// and the reads it takes: one for ruleType, or with ruleType "" one for each
+// rule type the identifier has the shape of, in the order of
+// store.RuleTypes. The shapes are the ones Rudolph writes today
+// (rules.ValidIdentifier), not the looser ones it still removes: those
+// accept almost any short word as a Team ID, and a search has to be able to
+// say that what was typed is no identifier. The store and the page both
+// call this, so a search the page refuses reads nothing.
+func CheckFind(target store.RuleTarget, ruleType store.RuleType, identifier string) (store.RuleTarget, []Find, error) {
+	switch target.Kind {
+	case store.TargetGlobal, store.TargetMachine:
+	default:
+		return store.RuleTarget{}, nil, store.Invalid("rules are searched globally or on one Mac")
+	}
+	target, err := Target(target)
+	if err != nil {
+		return store.RuleTarget{}, nil, err
+	}
+	if identifier == "" {
+		return store.RuleTarget{}, nil, store.Invalid("no identifier to search for")
+	}
+	if len(identifier) > maxFindIdentifier || strings.IndexFunc(identifier, textsafe.Hidden) >= 0 {
+		return store.RuleTarget{}, nil, store.Invalid("that is not a rule identifier")
+	}
+	candidates := store.RuleTypes
+	if ruleType != "" {
+		candidates = []store.RuleType{ruleType}
+	}
+	var finds []Find
+	for _, t := range candidates {
+		rt, err := RuleType(t)
+		if err != nil {
+			return store.RuleTarget{}, nil, err
+		}
+		if rules.ValidIdentifier(rt, identifier) {
+			finds = append(finds, Find{RuleType: t, SortKey: rules.RuleSortKeyFromTypeIdentifier(identifier, rt)})
+		}
+	}
+	if len(finds) == 0 {
+		if ruleType != "" {
+			return store.RuleTarget{}, nil, store.Invalid("that is not a %s identifier (%s)", ruleType, IdentifierShape(ruleType))
+		}
+		return store.RuleTarget{}, nil, store.Invalid("that has the shape of no rule identifier: a SHA-256 (64 lower-case hexadecimal digits), a CDHash (40), a Team ID such as EQHXZ8M8AV, or a signing ID such as EQHXZ8M8AV:com.example.app or platform:com.apple.ls")
+	}
+	return target, finds, nil
+}
+
+// IdentifierShape describes the identifiers of a rule type, for a message
+// about one that does not fit.
+func IdentifierShape(t store.RuleType) string {
+	rt, err := RuleType(t)
+	if err != nil {
+		return "unknown rule type"
+	}
+	return identifierShape(rt)
 }
 
 // Update is a checked change to an existing rule.

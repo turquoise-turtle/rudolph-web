@@ -25,7 +25,7 @@ func TestListAuditPage(t *testing.T) {
 	seen := map[string]bool{}
 	cursor := ""
 	for page := 0; page < 5; page++ {
-		p, err := st.ListAuditPage(ctx, since, store.PageRequest{Limit: 2, Cursor: cursor})
+		p, err := st.ListAuditPage(ctx, store.AuditFilter{Since: since, Days: 30}, store.PageRequest{Limit: 2, Cursor: cursor})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -44,7 +44,7 @@ func TestListAuditPage(t *testing.T) {
 	if fmt.Sprint(sizes) != "[2 2 1]" || len(seen) != 5 {
 		t.Errorf("page sizes %v, %d distinct entries; want [2 2 1] and 5", sizes, len(seen))
 	}
-	if _, err := st.ListAuditPage(ctx, since, store.PageRequest{Limit: 2, Cursor: "garbage"}); !errors.Is(err, store.ErrInvalidCursor) {
+	if _, err := st.ListAuditPage(ctx, store.AuditFilter{Since: since, Days: 30}, store.PageRequest{Limit: 2, Cursor: "garbage"}); !errors.Is(err, store.ErrInvalidCursor) {
 		t.Errorf("garbage cursor: %v, want ErrInvalidCursor", err)
 	}
 }
