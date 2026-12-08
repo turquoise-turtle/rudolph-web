@@ -1,5 +1,5 @@
 {{define "content"}}
-<p class="hint">Changes by the Rudolph CLI (cli:…) and this web view (web:…) in the last {{.Days}} days, newest first. Use <code>rudolph audit</code> for older entries.</p>
+<p class="hint">Changes by the Rudolph CLI (cli:…) and this web view (web:…), and machine rule expiries recorded by Rudolph's daily fleet job (system:…), in the last {{.Days}} days, newest first. An expiry is dated when the rule expired and is recorded up to a day later. Use <code>rudolph audit</code> for older entries.</p>
 {{if .Entries}}
 <div class="scroll">
 <table>
