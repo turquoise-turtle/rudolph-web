@@ -395,10 +395,15 @@ type Rule struct {
 	Identifier    string
 	CustomMessage string
 	CustomURL     string
-	CELExpr       string
-	Description   string
-	ExpiresAt     time.Time // machine rules only; zero if none
-	State         RuleState
+	// EventDetailButtonLabel replaces the text of the block dialog's button,
+	// and NotificationAppName makes Santa tell the user the app is now
+	// allowed (Rudolph's rules.SantaRule).
+	EventDetailButtonLabel string
+	NotificationAppName    string
+	CELExpr                string
+	Description            string
+	ExpiresAt              time.Time // machine rules only; zero if none
+	State                  RuleState
 	// CollectAllowedEvents: Rudolph stores the executions this global or
 	// machine rule allows, from Macs that upload allowed executions.
 	CollectAllowedEvents bool

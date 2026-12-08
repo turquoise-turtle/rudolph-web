@@ -75,8 +75,9 @@ const (
 // ErrNothingToChange is the refusal of a change that is already in place or
 // asks for nothing: UpdateGroup when the group already has the description and
 // reported membership asked for, SetRuleCollection when the rule is already
-// collected (or not) as asked, and UpdateMachineConfig and UpdateGlobalConfig
-// for an empty ConfigChange. It wraps ErrInvalidArgument, so a caller that
+// collected (or not) as asked, UpdateRule when the rule already is as the
+// change asks, and UpdateMachineConfig and UpdateGlobalConfig for an empty
+// ConfigChange. It wraps ErrInvalidArgument, so a caller that
 // does not tell it apart refuses it like any other invalid change.
 var ErrNothingToChange = Invalid("nothing to change: it already is as asked")
 
@@ -151,15 +152,33 @@ func MachineAuditTarget(machineID string) string {
 
 // NewRule is a rule to add. ExpiresAt is for machine rules only; zero means
 // the rule never expires. CELExpr is the expression of a CEL rule, and only
-// of one.
+// of one. The four message fields are Rudolph's (rules.SantaRule), so a rule
+// removed and added again keeps them.
 type NewRule struct {
-	RuleType      RuleType
-	Identifier    string
-	Policy        Policy
-	CustomMessage string
-	CELExpr       string
-	Description   string
-	ExpiresAt     time.Time
+	RuleType               RuleType
+	Identifier             string
+	Policy                 Policy
+	CustomMessage          string
+	CustomURL              string
+	EventDetailButtonLabel string
+	NotificationAppName    string
+	CELExpr                string
+	Description            string
+	ExpiresAt              time.Time
+}
+
+// RuleChange is a change to an existing global or machine rule, as rudolph
+// rule update makes it. A nil field is kept; a message field pointing at ""
+// is cleared. Policy is never CEL or REMOVE: a rule becomes a CEL rule by
+// being added again with its expression. ExpiresAt is for machine rules only,
+// and the zero time makes the rule permanent.
+type RuleChange struct {
+	Policy                 *Policy
+	CustomMessage          *string
+	CustomURL              *string
+	EventDetailButtonLabel *string
+	NotificationAppName    *string
+	ExpiresAt              *time.Time
 }
 
 // AddablePolicies are the policies a rule can be added with from the web
@@ -195,6 +214,21 @@ type Writer interface {
 	// rule is marked so that the Mac drops it (or gets the global rule back)
 	// at its next sync. ErrNotFound when there is no such rule.
 	RemoveRule(ctx context.Context, actor Actor, target RuleTarget, ruleType RuleType, identifier string) error
+	// GetRule reads one rule as it is stored now, with a strongly consistent
+	// read, so that a form can check the rule against what it showed before
+	// it saves. ErrNotFound when there is no such rule, or Rudolph has
+	// nothing for the machine.
+	GetRule(ctx context.Context, target RuleTarget, ruleType RuleType, identifier string) (Rule, error)
+	// UpdateRule changes an existing global or machine rule in place, as
+	// rudolph rule update does, and records one rule.update with the CLI's
+	// summary. A policy change clears a CEL expression; everything the change
+	// does not name is kept, collection of allowed executions included.
+	// ErrNothingToChange, with nothing written or recorded, when the rule
+	// already is as asked. ErrInvalidArgument for the CEL or REMOVE policy, an
+	// expiry on a global rule, a group rule (Rudolph updates only its
+	// collection, SetRuleCollection), and a machine rule that has expired or
+	// is being removed. ErrNotFound when there is no such rule.
+	UpdateRule(ctx context.Context, actor Actor, target RuleTarget, ruleType RuleType, identifier string, change RuleChange) error
 	// SetRuleCollection sets or clears CollectAllowedEvents on a global,
 	// machine or group rule, as rudolph rule update --collect-allowed-events
 	// does, so that the allowed executions it matches are stored (or no

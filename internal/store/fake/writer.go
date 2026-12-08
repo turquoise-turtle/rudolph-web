@@ -65,7 +65,8 @@ func (s *Store) AddRule(_ context.Context, actor store.Actor, target store.RuleT
 		}
 	}
 	rule := store.Rule{
-		RuleType: r.RuleType, Policy: r.Policy, Identifier: r.Identifier, CustomMessage: r.CustomMessage,
+		RuleType: r.RuleType, Policy: r.Policy, Identifier: r.Identifier, CustomMessage: r.CustomMessage, CustomURL: r.CustomURL,
+		EventDetailButtonLabel: r.EventDetailButtonLabel, NotificationAppName: r.NotificationAppName,
 		CELExpr: add.Rule.CELExpr, Description: r.Description, ExpiresAt: r.ExpiresAt, State: store.RuleStateInForce,
 	}
 	switch add.Target.Kind {
@@ -125,11 +126,7 @@ func (s *Store) RemoveRule(_ context.Context, actor store.Actor, target store.Ru
 		return store.ErrNotFound
 	}
 	if rm.Target.Kind == store.TargetMachine {
-		marked := store.Rule{RuleType: old.RuleType, Identifier: old.Identifier, Policy: store.PolicyRemove, State: store.RuleStateRemoving}
-		if g, ok := s.globalRules[key]; ok {
-			marked.Policy, marked.CustomMessage, marked.CustomURL, marked.CELExpr = g.Policy, g.CustomMessage, g.CustomURL, g.CELExpr
-		}
-		rules[key] = marked
+		rules[key] = s.markedForRemoval(old)
 	} else {
 		delete(rules, key)
 	}
@@ -537,14 +534,107 @@ func (s *Store) MoveMachineRules(_ context.Context, actor store.Actor, from, to 
 	return len(copies), nil
 }
 
-// movedFields is what a move compares of a rule. The fake's rules have no
-// notification app name or event detail button label, so those always match.
+// movedFields is what a move compares of a rule.
 func movedFields(r store.Rule) rudolphrules.MovedRuleFields {
 	return rudolphrules.MovedRuleFields{
-		Policy:        string(r.Policy),
-		ExpiresAt:     r.ExpiresAt,
-		CustomMessage: r.CustomMessage,
-		CustomURL:     r.CustomURL,
-		CELExpr:       r.CELExpr,
+		Policy:                 string(r.Policy),
+		ExpiresAt:              r.ExpiresAt,
+		CustomMessage:          r.CustomMessage,
+		CustomURL:              r.CustomURL,
+		CELExpr:                r.CELExpr,
+		NotificationAppName:    r.NotificationAppName,
+		EventDetailButtonLabel: r.EventDetailButtonLabel,
 	}
+}
+
+// markedForRemoval is a machine rule as Rudolph keeps it once removed: marked,
+// with the policy and fields of the global rule it overrode when there is
+// one, which the Mac falls back to. The caller holds s.mu.
+func (s *Store) markedForRemoval(r store.Rule) store.Rule {
+	marked := store.Rule{RuleType: r.RuleType, Identifier: r.Identifier, Policy: store.PolicyRemove, State: store.RuleStateRemoving}
+	if g, ok := s.globalRules[ruleKey(r)]; ok {
+		marked.Policy, marked.CustomMessage, marked.CustomURL, marked.CELExpr = g.Policy, g.CustomMessage, g.CustomURL, g.CELExpr
+		marked.EventDetailButtonLabel, marked.NotificationAppName = g.EventDetailButtonLabel, g.NotificationAppName
+	}
+	return marked
+}
+
+// rulesOf returns the rules of a checked target, resolving a machine ID to
+// the spelling it is stored under. The caller holds s.mu.
+func (s *Store) rulesOf(target store.RuleTarget) (map[string]store.Rule, store.RuleTarget, error) {
+	switch target.Kind {
+	case store.TargetMachine:
+		id, err := s.storedMachineID(target.MachineID)
+		if err != nil {
+			return nil, target, err
+		}
+		target.MachineID = id
+		return s.machineRules[id], target, nil
+	case store.TargetGroup:
+		return s.groupRules[target.Group], target, nil
+	}
+	return s.globalRules, target, nil
+}
+
+// GetRule implements store.Writer.
+func (s *Store) GetRule(_ context.Context, target store.RuleTarget, ruleType store.RuleType, identifier string) (store.Rule, error) {
+	ex, err := rudolphrules.CheckExisting(target, ruleType, identifier)
+	if err != nil {
+		return store.Rule{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return store.Rule{}, s.err
+	}
+	rules, _, err := s.rulesOf(ex.Target)
+	if err != nil {
+		return store.Rule{}, err
+	}
+	r, ok := rules[ruleKey(store.Rule{RuleType: ruleType, Identifier: identifier})]
+	if !ok {
+		return store.Rule{}, store.ErrNotFound
+	}
+	return r, nil
+}
+
+// UpdateRule implements store.Writer. Whether a machine rule has expired is
+// its State, since the fake has no clock.
+func (s *Store) UpdateRule(_ context.Context, actor store.Actor, target store.RuleTarget, ruleType store.RuleType, identifier string, change store.RuleChange) error {
+	u, err := rudolphrules.CheckUpdate(actor, target, ruleType, identifier, change)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return s.err
+	}
+	rules, checked, err := s.rulesOf(u.Target)
+	if err != nil {
+		return err
+	}
+	key := ruleKey(store.Rule{RuleType: ruleType, Identifier: identifier})
+	r, ok := rules[key]
+	switch {
+	case !ok:
+		return store.ErrNotFound
+	case r.State == store.RuleStateExpired:
+		return rudolphrules.RuleExpired(r.RuleType, r.Identifier, r.ExpiresAt)
+	case r.State == store.RuleStateRemoving:
+		return rudolphrules.RuleBeingRemoved()
+	}
+	applied := rudolphrules.Apply(rudolphrules.FieldsOf(r), u.Change)
+	if applied.Changes == "" {
+		return store.ErrNothingToChange
+	}
+	if err := rudolphrules.CheckFieldSizes(applied.Fields); err != nil {
+		return err
+	}
+	f := applied.Fields
+	r.Policy, r.CELExpr, r.ExpiresAt = f.Policy, f.CELExpr, f.ExpiresAt
+	r.CustomMessage, r.CustomURL, r.EventDetailButtonLabel, r.NotificationAppName = f.CustomMessage, f.CustomURL, f.EventDetailButtonLabel, f.NotificationAppName
+	rules[key] = r
+	s.recordAudit(u.Actor, store.ActionRuleUpdate, checked.AuditTarget(), rudolphrules.SummaryOf(r.RuleType, r.Identifier, r.Policy, applied.Changes))
+	return nil
 }

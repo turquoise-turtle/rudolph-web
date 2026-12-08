@@ -4,7 +4,7 @@
 {{if .Rows}}
 <div class="scroll">
 <table>
-<thead><tr><th scope="col">File</th><th scope="col">SHA-256</th><th scope="col">Signing ID</th><th scope="col">Team ID</th><th scope="col">Last upload (UTC)</th>{{if .CanEdit}}<th scope="col">Rule</th>{{end}}<th scope="col">Rudolph CLI</th></tr></thead>
+<thead><tr><th scope="col">File</th><th scope="col">SHA-256</th><th scope="col">Signing ID</th><th scope="col">Team ID</th><th scope="col">Last upload (UTC)</th>{{if .CanEdit}}<th scope="col">Rule</th>{{end}}{{if showCLI}}<th scope="col">Rudolph CLI</th>{{end}}</tr></thead>
 <tbody>
 {{range .Rows}}
 <tr data-row>
@@ -14,11 +14,11 @@
   <td>{{orDash .TeamID}}</td>
   <td>{{day .LastDay}}{{if .Old}} <span class="muted">(more than 30 days ago: no longer counted)</span>{{end}}</td>
   {{if $.CanEdit}}<td>{{if .AddRuleURL}}<a href="{{.AddRuleURL}}">Add a rule</a>{{else}}—{{end}}</td>{{end}}
-  <td>{{with eventCmdGroups .SigningID .TeamID "" .FileSHA256 $.Machine.MachineID}}<details class="cmds"><summary>Commands</summary>{{range $i, $g := .}}
+  {{if showCLI}}<td>{{with eventCmdGroups .SigningID .TeamID "" .FileSHA256 $.Machine.MachineID}}<details class="cmds"><summary>Commands</summary>{{range $i, $g := .}}
     <details class="cmd-type"{{if eq $i 0}} open{{end}}><summary>{{$g.Label}} <code>{{$g.Identifier}}</code></summary><ul>
       {{range $g.Commands}}{{template "cmd" .}}{{end}}
     </ul></details>{{end}}
-  </details>{{end}}</td>
+  </details>{{end}}</td>{{end}}
 </tr>
 {{end}}
 </tbody>

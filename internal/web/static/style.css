@@ -72,6 +72,8 @@ form.inline { margin: 0; }
 .rule-edit { margin: 0; }
 .rule-edit summary { white-space: nowrap; }
 .rule-edit[open] { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+/* The fold's edit form is wider than its column, so it keeps a readable width and the table scrolls instead of stacking one field a line. */
+.rule-edit .edit-form, .rule-edit .hint { min-width: min(34em, 80vw); max-width: 44em; white-space: normal; }
 .edit-form label.check { flex-direction: row; align-items: center; gap: 4px; }
 /* The save button ends the form on the right, so it reads as the form's action rather than another field; it wraps under the confirmation box at phone width. */
 .form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px 16px; align-items: end; margin: 8px 0; }

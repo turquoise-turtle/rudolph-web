@@ -113,7 +113,11 @@ func CheckAdd(actor store.Actor, target store.RuleTarget, r store.NewRule) (Add,
 	} else if celExpr != "" {
 		return Add{}, store.Invalid("only a rule with the CEL policy takes a CEL expression, not one with %s", r.Policy)
 	}
-	rule := rules.SantaRule{RuleType: ruleType, Policy: policy, Identifier: r.Identifier, CustomMessage: r.CustomMessage, CELExpr: celExpr}
+	rule := rules.SantaRule{
+		RuleType: ruleType, Policy: policy, Identifier: r.Identifier, CELExpr: celExpr,
+		CustomMessage: r.CustomMessage, CustomURL: r.CustomURL,
+		EventDetailButtonLabel: r.EventDetailButtonLabel, NotificationAppName: r.NotificationAppName,
+	}
 	if !rules.ValidIdentifier(ruleType, r.Identifier) {
 		return Add{}, store.Invalid("identifier %q is not a valid %s identifier (%s)", r.Identifier, r.RuleType, identifierShape(ruleType))
 	}
@@ -206,7 +210,18 @@ func CheckRemove(actor store.Actor, target store.RuleTarget, ruleType store.Rule
 	if err != nil {
 		return Remove{}, err
 	}
-	target, err = Target(target)
+	rm, err := CheckExisting(target, ruleType, identifier)
+	if err != nil {
+		return Remove{}, err
+	}
+	rm.Actor = name
+	return rm, nil
+}
+
+// CheckExisting checks what names an existing rule (its target, type and
+// identifier) and returns it with its sort key and no actor, for a read.
+func CheckExisting(target store.RuleTarget, ruleType store.RuleType, identifier string) (Remove, error) {
+	target, err := Target(target)
 	if err != nil {
 		return Remove{}, err
 	}
@@ -217,7 +232,162 @@ func CheckRemove(actor store.Actor, target store.RuleTarget, ruleType store.Rule
 	if !rules.ValidRemovalIdentifier(rt, identifier) {
 		return Remove{}, store.Invalid("identifier %q is not a valid %s identifier", identifier, ruleType)
 	}
-	return Remove{Actor: name, Target: target, RuleType: rt, Identifier: identifier, SortKey: rules.RuleSortKeyFromTypeIdentifier(identifier, rt)}, nil
+	return Remove{Target: target, RuleType: rt, Identifier: identifier, SortKey: rules.RuleSortKeyFromTypeIdentifier(identifier, rt)}, nil
+}
+
+// Update is a checked change to an existing global or machine rule.
+type Update struct {
+	Actor    string
+	Target   store.RuleTarget
+	RuleType types.RuleType
+	SortKey  string
+	// Policy is the new policy in Rudolph's terms; meaningful only when
+	// Change.Policy is set.
+	Policy types.Policy
+	// Change is the change with its expiry in whole seconds, as Rudolph
+	// stores it.
+	Change store.RuleChange
+}
+
+// CheckUpdate checks a change to an existing rule as rudolph rule update
+// does before it reads the rule: the actor, a global or machine target, a
+// policy a rule can be updated to, and an expiry only for a machine rule.
+func CheckUpdate(actor store.Actor, target store.RuleTarget, ruleType store.RuleType, identifier string, change store.RuleChange) (Update, error) {
+	rm, err := CheckRemove(actor, target, ruleType, identifier)
+	if err != nil {
+		return Update{}, err
+	}
+	if rm.Target.Kind == store.TargetGroup {
+		return Update{}, store.Invalid("only whether its allowed executions are collected can be updated on a group rule; anything else is changed by adding the rule again, which replaces it")
+	}
+	u := Update{Actor: rm.Actor, Target: rm.Target, RuleType: rm.RuleType, SortKey: rm.SortKey, Change: change}
+	if change.Policy != nil {
+		switch {
+		case *change.Policy == store.PolicyCEL:
+			return Update{}, store.Invalid("a rule cannot be updated to the CEL policy; remove it and add it again with a CEL expression")
+		case !slices.Contains(store.AddablePolicies, *change.Policy):
+			return Update{}, store.Invalid("a rule cannot be updated to the policy %q", *change.Policy)
+		}
+		if err := u.Policy.UnmarshalText([]byte(*change.Policy)); err != nil {
+			return Update{}, store.Invalid("unknown policy %q", *change.Policy)
+		}
+	}
+	if change.ExpiresAt != nil {
+		if rm.Target.Kind != store.TargetMachine {
+			return Update{}, store.Invalid("only machine rules expire; global and group rules never do")
+		}
+		expires := *change.ExpiresAt
+		if !expires.IsZero() {
+			if expires.Unix() <= 0 {
+				return Update{}, store.Invalid("the expiry is not a valid time")
+			}
+			expires = time.Unix(expires.Unix(), 0).UTC()
+		}
+		u.Change.ExpiresAt = &expires
+	}
+	return u, nil
+}
+
+// RuleFields are the parts of a stored rule an update can change.
+type RuleFields struct {
+	Policy                 store.Policy
+	CustomMessage          string
+	CustomURL              string
+	EventDetailButtonLabel string
+	NotificationAppName    string
+	CELExpr                string
+	ExpiresAt              time.Time
+}
+
+// FieldsOf returns the parts of a rule an update can change.
+func FieldsOf(r store.Rule) RuleFields {
+	return RuleFields{
+		Policy: r.Policy, CustomMessage: r.CustomMessage, CustomURL: r.CustomURL,
+		EventDetailButtonLabel: r.EventDetailButtonLabel, NotificationAppName: r.NotificationAppName,
+		CELExpr: r.CELExpr, ExpiresAt: r.ExpiresAt,
+	}
+}
+
+// Applied is a rule's fields after a change, and what the change did.
+type Applied struct {
+	Fields RuleFields
+	// PolicyChanged says the policy differs. Rewrite says something a policy
+	// update alone does not store differs (a message field or the expiry),
+	// so the whole row is written again, as the CLI does.
+	PolicyChanged, Rewrite bool
+	// Changes is the end of the audit summary, as the CLI words it; empty
+	// when the rule already is as asked.
+	Changes string
+}
+
+// Apply works out a rule's fields after change, exactly as rudolph rule
+// update does (Rudolph's internal/cli/rule/rule-update.go): a policy that
+// differs clears the CEL expression, and only what differs from the stored
+// rule counts as a change.
+func Apply(current RuleFields, change store.RuleChange) Applied {
+	updated := current
+	var changes []string
+	policyChanged := change.Policy != nil && *change.Policy != current.Policy
+	if policyChanged {
+		updated.Policy = *change.Policy
+		// Only CEL rules may have an expression.
+		updated.CELExpr = ""
+		changes = append(changes, fmt.Sprintf("policy was %s", current.Policy))
+	}
+	policyOnly := updated
+	for _, f := range []struct {
+		to   *string
+		from *string
+	}{
+		{&updated.CustomMessage, change.CustomMessage},
+		{&updated.CustomURL, change.CustomURL},
+		{&updated.EventDetailButtonLabel, change.EventDetailButtonLabel},
+		{&updated.NotificationAppName, change.NotificationAppName},
+	} {
+		if f.from != nil {
+			*f.to = *f.from
+		}
+	}
+	optionsChanged := updated != policyOnly
+	if optionsChanged {
+		changes = append(changes, "rule options changed")
+	}
+	expiryChanged := change.ExpiresAt != nil && !change.ExpiresAt.Equal(current.ExpiresAt)
+	if expiryChanged {
+		updated.ExpiresAt = *change.ExpiresAt
+		changes = append(changes, "expires "+ExpiryText(updated.ExpiresAt))
+	}
+	return Applied{
+		Fields:        updated,
+		PolicyChanged: policyChanged,
+		Rewrite:       optionsChanged || expiryChanged,
+		Changes:       strings.Join(changes, ", "),
+	}
+}
+
+// CheckFieldSizes refuses updated fields longer than Rudolph's limits, in
+// its words, before anything is written.
+func CheckFieldSizes(f RuleFields) error {
+	err := rules.ValidateFieldSizes(rules.SantaRule{
+		CustomMessage: f.CustomMessage, CustomURL: f.CustomURL, CELExpr: f.CELExpr,
+		EventDetailButtonLabel: f.EventDetailButtonLabel, NotificationAppName: f.NotificationAppName,
+	})
+	if err != nil {
+		return store.Invalid("%v", err)
+	}
+	return nil
+}
+
+// RuleExpired refuses an update of a machine rule that has expired, in the
+// CLI's words: it would look successful and change nothing on any Mac.
+func RuleExpired(ruleType store.RuleType, identifier string, expired time.Time) error {
+	return store.Invalid("the %s rule %s has expired (%s); add it again with a new expiry", ruleType, identifier, ExpiryText(expired))
+}
+
+// RuleBeingRemoved refuses a change to a machine rule the Mac is being told
+// to drop: updating it would bring it back.
+func RuleBeingRemoved() error {
+	return store.Invalid("the rule is being removed from the Mac; add it again instead")
 }
 
 // TemporaryMode is a checked temporary client mode to set.
