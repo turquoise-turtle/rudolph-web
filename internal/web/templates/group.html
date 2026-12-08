@@ -12,10 +12,10 @@
   <dt>Override file access action</dt><dd>{{with .Group.FileAccessOverride}}{{.}}{{else}}<span class="muted">not set</span>: its Macs follow another of their groups' overrides, or the global one{{end}}</dd>
 </dl>
 <p class="hint">A Mac with no temporary mode or client mode of its own gets the strictest client mode of its groups (LOCKDOWN, then STANDALONE, then MONITOR), or the global configuration's when none of its groups has one. A Mac with no file access override of its own gets the most relaxed override of its groups (DISABLE, then AUDIT_ONLY, then NONE), or the global configuration's when none of its groups has one.</p>
-<details class="cmds"><summary>Commands</summary><ul>
+{{if showCLI}}<details class="cmds"><summary>Commands</summary><ul>
   {{range .FileAccessActions}}{{if ne . $.Group.FileAccessOverride}}{{template "cmd" (cmd (printf "Set the file access override to %s" .) (cliGroupFileAccess $.Group.Name .))}}{{end}}{{end}}
   {{if .Group.FileAccessOverride}}{{template "cmd" (cmd "Remove the file access override" (cliGroupFileAccess .Group.Name ""))}}{{end}}
-</ul></details>
+</ul></details>{{end}}
 {{if .Edit.On}}
 <details class="edit config-edit"><summary>Change settings</summary>
 <form class="config-form" method="post" action="/admin/groups/config">
@@ -73,7 +73,7 @@
 {{if .Rules}}
 <div class="scroll">
 <table>
-<thead><tr><th>Type</th><th>Policy</th><th>Identifier</th><th>Custom message</th><th>Description</th><th>State</th><th>Rudolph CLI</th>{{if .Edit.On}}<th>Change</th>{{end}}</tr></thead>
+<thead><tr><th>Type</th><th>Policy</th><th>Identifier</th><th>Custom message</th><th>Description</th><th>State</th>{{if showCLI}}<th>Rudolph CLI</th>{{end}}{{if .Edit.On}}<th>Change</th>{{end}}</tr></thead>
 <tbody>
 {{range .Rules}}
 <tr data-row>
@@ -83,11 +83,11 @@
   <td>{{.CustomMessage}}{{with .CustomURL}}<br><span class="muted">{{.}}</span>{{end}}</td>
   <td>{{.Description}}</td>
   <td>{{with .State}}{{.}}{{else}}—{{end}}{{if .CollectAllowedEvents}}<br><span class="muted">collecting allowed executions</span>{{end}}</td>
-  <td>{{$rule := .}}{{with cliRuleGroup "deny" .RuleType .Identifier $.Group.Name}}<details class="cmds"><summary>Commands</summary><ul>
+  {{if showCLI}}<td>{{$rule := .}}{{with cliRuleGroup "deny" .RuleType .Identifier $.Group.Name}}<details class="cmds"><summary>Commands</summary><ul>
     {{template "cmd" (cmd "Block in this group" .)}}
     {{if canCollect $rule}}{{if $rule.CollectAllowedEvents}}{{template "cmd" (cmd "Stop collecting allowed executions" (cliCollectGroup $rule.RuleType $rule.Identifier $.Group.Name false))}}{{else}}{{template "cmd" (cmd "Collect allowed executions" (cliCollectGroup $rule.RuleType $rule.Identifier $.Group.Name true))}}{{end}}{{end}}
-  </ul></details>{{end}}</td>
-  {{if $.Edit.On}}<td><details class="edit rule-edit"><summary>Change</summary>{{template "removerule" (removeRuleForm "group" $.Group.Name .)}}{{if canCollect .}}{{template "collectrule" (removeRuleForm "group" $.Group.Name .)}}{{end}}</details></td>{{end}}
+  </ul></details>{{end}}</td>{{end}}
+  {{if $.Edit.On}}<td><details class="edit rule-edit"><summary>Change</summary>{{template "removerule" (removeRuleForm "group" $.Group.Name .)}}{{if canCollect .}}{{template "collectrule" (removeRuleForm "group" $.Group.Name .)}}{{end}}{{if canEditRule .}}{{template "editrule" (editRuleForm "group" $.Group.Name . $.Edit)}}{{end}}</details></td>{{end}}
 </tr>
 {{end}}
 </tbody>

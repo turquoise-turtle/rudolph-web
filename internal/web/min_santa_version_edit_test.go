@@ -10,9 +10,10 @@ package web_test
 //
 // holding everything below. It shows the value in force and its source in <p data-min-santa-version>: the stored
 // value with "set here" (a release, or off), or, with nothing stored, the default with "the default 2026.9"
-// (Rudolph's fleethealth.DefaultMinSantaVersion). It shows the equivalent CLI commands, built by
+// (Rudolph's fleethealth.DefaultMinSantaVersion). With editing off it shows the equivalent CLI commands, built by
 // clicmd.Builder.FleetMinSantaVersion: `rudolph fleet min-santa-version off --yes` and
-// `rudolph fleet min-santa-version --default --yes`, with the deployment's ENV= prefix when one is set.
+// `rudolph fleet min-santa-version --default --yes`, with the deployment's ENV= prefix when one is set. With editing
+// on no page shows CLI commands (owner decision, 2026-12-08; cli_hidden_when_editing_test.go).
 //
 // Admins with editing off see the section read-only: the value, its source and the commands, no form and no preview.
 // Viewers cannot open /admin/config; they see the value in force and its source on /fleet (the same
@@ -39,7 +40,7 @@ package web_test
 // <p data-preview="candidate"> (naming the candidate) and <p data-preview="in-force"> (naming the value in force).
 // When the walk stops at 5,000 Macs the section says the counts are of the first 5,000. The preview then offers a
 // Save form, POST /admin/config/min-santa-version with a hidden min_santa_version holding the candidate as Rudolph
-// stores it (trimmed, OFF as off), shows the command for it (`rudolph fleet min-santa-version <candidate> --yes`), and
+// stores it (trimmed, OFF as off), shows no CLI command for it (editing is on), and
 // keeps the candidate in the text input. A preview writes nothing. GET /admin/config without the parameter, or for an
 // admin with editing off, reads no Macs.
 //
@@ -202,7 +203,12 @@ func TestMinSantaVersionSection_ShowsTheValueInForceAndItsSource(t *testing.T) {
 					t.Errorf("stored %q, editing %v: %q says %q", c.stored, writable, shown, n)
 				}
 			}
-			mustContain(t, section, "rudolph fleet min-santa-version off --yes", "rudolph fleet min-santa-version --default --yes")
+			// The CLI commands are shown only when editing is off (cli_hidden_when_editing_test.go).
+			if writable {
+				mustNotContain(t, section, "rudolph fleet min-santa-version off --yes", "rudolph fleet min-santa-version --default --yes")
+			} else {
+				mustContain(t, section, "rudolph fleet min-santa-version off --yes", "rudolph fleet min-santa-version --default --yes")
+			}
 		}
 	}
 }
@@ -344,7 +350,8 @@ func TestMinSantaVersionPreview_CountsBothValues(t *testing.T) {
 		if !ok || !strings.Contains(save.body, `name="min_santa_version"`) || !strings.Contains(save.body, `value="`+c.normalised+`"`) {
 			t.Errorf("preview %q: no Save form posting min_santa_version=%s; forms %+v", c.candidate, c.normalised, formsIn(section))
 		}
-		mustContain(t, section, "rudolph fleet min-santa-version "+c.normalised+" --yes")
+		// Editing is on, so no CLI command (cli_hidden_when_editing_test.go).
+		mustNotContain(t, section, "rudolph fleet min-santa-version "+c.normalised+" --yes")
 		for _, call := range listMachinesCalls(s) {
 			if call.Page.Limit != store.MaxPageSize || call.Filter != (store.MachineFilter{}) {
 				t.Errorf("preview %q: ListMachines %+v, want no filter and Limit %d", c.candidate, call, store.MaxPageSize)

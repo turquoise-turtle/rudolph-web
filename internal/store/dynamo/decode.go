@@ -168,6 +168,24 @@ func DecodeGlobalClientMode(item map[string]types.AttributeValue) (store.ClientM
 	return mode, nil
 }
 
+// decodeStoredRule is DecodeRule with the rule's event detail button label and
+// notification app name, which the rule readers return so that an edit form
+// can show them and tell when they were changed. DecodeRule
+// itself is held by its test to the fields it has always returned.
+func decodeStoredRule(item map[string]types.AttributeValue, now time.Time) (store.Rule, error) {
+	rule, err := DecodeRule(item, now)
+	if err != nil {
+		return store.Rule{}, err
+	}
+	r := reader{item: item}
+	rule.EventDetailButtonLabel = r.str("EventDetailButtonLabel")
+	rule.NotificationAppName = r.str("NotificationAppName")
+	if r.err != nil {
+		return store.Rule{}, fmt.Errorf("dynamo: decoding rule %q: %w", r.str("SK"), r.err)
+	}
+	return rule, nil
+}
+
 // DecodeRule decodes one row of GlobalRules or MachineRules#<id>. now decides
 // whether a rule with an expiry is still in force.
 func DecodeRule(item map[string]types.AttributeValue, now time.Time) (store.Rule, error) {

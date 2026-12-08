@@ -4,7 +4,9 @@ package web_test
 // (RUDOLPH_WEB_CLI_ENV); each command sits in a <code> element with a copy button. Event rows and top-list entries
 // offer block/allow by binary (global and, on events, for that Mac); the machine page offers config get, a temporary
 // monitor mode for 2 hours and its end, and the machine's rule list; global and machine rule rows offer removal; a
-// group page offers a group rule. Values of the wrong shape get no command.
+// group page offers a group rule. Values of the wrong shape get no command. The commands are shown only when editing
+// is off (cli_hidden_when_editing_test.go), so these tests and the other command tests use newAppWithCLIEnv, which has
+// no Writer.
 
 import (
 	"html"
@@ -22,6 +24,7 @@ import (
 
 const cliMachine = "AAAAAAAA-1111-4111-8111-AAAAAAAAAAAA"
 
+// newAppWithCLIEnv is the app with editing off (no Writer) and the CLI environment env.
 func newAppWithCLIEnv(t *testing.T, s *fake.Store, env string) *app {
 	t.Helper()
 	idp := fakeidp.New(t, tenantID, clientID, "secret")

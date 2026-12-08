@@ -33,14 +33,14 @@
 <p class="hint">Client mode (reported) is what the Mac reported at its last preflight, before applying that sync. Client mode (configured) is what Rudolph sends: the machine config's mode; when the machine config sets none, the strictest mode of the Mac's groups (LOCKDOWN, then STANDALONE, then MONITOR), or the global config's when none of its groups has one; a temporary mode takes their place while it lasts.</p>
 <p><a href="{{eventsForMachineURL .MachineID}}">Events for this machine</a> · <a href="{{fileAccessEventsForMachineURL .MachineID}}">File access events for this machine</a></p>
 <p>Unknown binaries: {{if $.Unknown.Unread}}the figure could not be read. <a href="{{$.Unknown.URL}}">List them</a>{{else}}<a href="{{$.Unknown.URL}}">{{$.Unknown.Last30}}{{if $.Unknown.More}}+{{end}} in the last 30 days, {{$.Unknown.Last7}}{{if $.Unknown.More}}+{{end}} in the last 7</a>{{end}} <span class="muted">(binaries no rule decided, by the day the Mac last uploaded an execution of them; counted now, not by the fleet job)</span></p>
-{{with cliConfigGet .MachineID}}
+{{if showCLI}}{{with cliConfigGet .MachineID}}
 <details class="cmds"><summary>Rudolph CLI commands for this Mac</summary><ul>
   {{template "cmd" (cmd "Show its configuration" .)}}
   {{template "cmd" (cmd "List its rules" (cliMachineRules $.Machine.MachineID))}}
   {{template "cmd" (cmd "Monitor mode for 2 hours" (cliMonitorFor2h $.Machine.MachineID))}}
   {{template "cmd" (cmd "End a temporary mode" (cliEndTemporary $.Machine.MachineID))}}
 </ul></details>
-{{end}}
+{{end}}{{end}}
 {{if $.Edit.On}}
 <h2>Temporary client mode</h2>
 <p class="hint">Sent to the Mac instead of its usual mode until the time is up; its own mode is left as it is. The Mac switches at its next sync, and returns to its usual mode at its first sync after the end.</p>
@@ -169,7 +169,7 @@
 {{if .Rules}}
 <div class="scroll">
 <table>
-<thead><tr><th>Type</th><th>Policy</th><th>Identifier</th><th>Custom message</th><th>Description</th><th>Expires</th><th>State</th><th>Rudolph CLI</th>{{if .Edit.On}}<th>Change</th>{{end}}</tr></thead>
+<thead><tr><th>Type</th><th>Policy</th><th>Identifier</th><th>Custom message</th><th>Description</th><th>Expires</th><th>State</th>{{if showCLI}}<th>Rudolph CLI</th>{{end}}{{if .Edit.On}}<th>Change</th>{{end}}</tr></thead>
 <tbody>
 {{range $rule := .Rules}}
 <tr data-row>
@@ -180,11 +180,11 @@
   <td>{{.Description}}</td>
   <td>{{template "time" .ExpiresAt}}</td>
   <td>{{with .State}}{{.}}{{else}}—{{end}}{{if .CollectAllowedEvents}}<br><span class="muted">collecting allowed executions</span>{{end}}</td>
-  <td>{{with cliRemoveMachine .RuleType .Identifier $.Machine.MachineID}}<details class="cmds"><summary>Commands</summary><ul>
+  {{if showCLI}}<td>{{with cliRemoveMachine .RuleType .Identifier $.Machine.MachineID}}<details class="cmds"><summary>Commands</summary><ul>
     {{template "cmd" (cmd "Remove" .)}}
     {{if canCollect $rule}}{{if $rule.CollectAllowedEvents}}{{template "cmd" (cmd "Stop collecting allowed executions" (cliCollectMachine $rule.RuleType $rule.Identifier $.Machine.MachineID false))}}{{else}}{{template "cmd" (cmd "Collect allowed executions" (cliCollectMachine $rule.RuleType $rule.Identifier $.Machine.MachineID true))}}{{end}}{{end}}
-  </ul></details>{{end}}</td>
-  {{if $.Edit.On}}<td>{{if or (eq .State "IN_FORCE") (canCollect .)}}<details class="edit rule-edit"><summary>Change</summary>{{if eq .State "IN_FORCE"}}{{template "removerule" (removeRuleForm "machine" $.Machine.MachineID .)}}{{end}}{{if canCollect .}}{{template "collectrule" (removeRuleForm "machine" $.Machine.MachineID .)}}{{end}}</details>{{end}}</td>{{end}}
+  </ul></details>{{end}}</td>{{end}}
+  {{if $.Edit.On}}<td>{{if or (eq .State "IN_FORCE") (canCollect .)}}<details class="edit rule-edit"><summary>Change</summary>{{if eq .State "IN_FORCE"}}{{template "removerule" (removeRuleForm "machine" $.Machine.MachineID .)}}{{end}}{{if canCollect .}}{{template "collectrule" (removeRuleForm "machine" $.Machine.MachineID .)}}{{end}}{{if canEditRule .}}{{template "editrule" (editRuleForm "machine" $.Machine.MachineID . $.Edit)}}{{end}}</details>{{end}}</td>{{end}}
 </tr>
 {{end}}
 </tbody>

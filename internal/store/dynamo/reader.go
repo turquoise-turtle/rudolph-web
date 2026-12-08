@@ -454,7 +454,7 @@ func (s *Store) queryRules(ctx context.Context, q ruleQuery, p store.PageRequest
 	now := s.now()
 	page := store.Page[store.Rule]{Items: make([]store.Rule, 0, len(out.Items))}
 	for _, it := range out.Items {
-		r, err := DecodeRule(it, now)
+		r, err := decodeStoredRule(it, now)
 		if err != nil {
 			return store.Page[store.Rule]{}, err
 		}

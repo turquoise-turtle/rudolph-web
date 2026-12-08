@@ -21,7 +21,7 @@
 {{if .Rules}}
 <div class="scroll">
 <table>
-<thead><tr><th>Type</th><th>Policy</th><th>Identifier</th><th>Custom message</th><th>Description</th><th>State</th><th>Rudolph CLI</th>{{if .Edit.On}}<th>Change</th>{{end}}</tr></thead>
+<thead><tr><th>Type</th><th>Policy</th><th>Identifier</th><th>Custom message</th><th>Description</th><th>State</th>{{if showCLI}}<th>Rudolph CLI</th>{{end}}{{if .Edit.On}}<th>Change</th>{{end}}</tr></thead>
 <tbody>
 {{range $rule := .Rules}}
 <tr data-row>
@@ -31,11 +31,11 @@
   <td>{{.CustomMessage}}{{with .CustomURL}}<br><span class="muted">{{.}}</span>{{end}}</td>
   <td>{{.Description}}</td>
   <td>{{with .State}}{{.}}{{else}}—{{end}}{{if .CollectAllowedEvents}}<br><span class="muted">collecting allowed executions</span>{{end}}</td>
-  <td>{{with cliRemoveGlobal .RuleType .Identifier}}<details class="cmds"><summary>Commands</summary><ul>
+  {{if showCLI}}<td>{{with cliRemoveGlobal .RuleType .Identifier}}<details class="cmds"><summary>Commands</summary><ul>
     {{template "cmd" (cmd "Remove" .)}}
     {{if canCollect $rule}}{{if $rule.CollectAllowedEvents}}{{template "cmd" (cmd "Stop collecting allowed executions" (cliCollectGlobal $rule.RuleType $rule.Identifier false))}}{{else}}{{template "cmd" (cmd "Collect allowed executions" (cliCollectGlobal $rule.RuleType $rule.Identifier true))}}{{end}}{{end}}
-  </ul></details>{{end}}</td>
-  {{if $.Edit.On}}<td><details class="edit rule-edit"><summary>Change</summary>{{template "removerule" (removeRuleForm "global" "" .)}}{{if canCollect .}}{{template "collectrule" (removeRuleForm "global" "" .)}}{{end}}</details></td>{{end}}
+  </ul></details>{{end}}</td>{{end}}
+  {{if $.Edit.On}}<td><details class="edit rule-edit"><summary>Change</summary>{{template "removerule" (removeRuleForm "global" "" .)}}{{if canCollect .}}{{template "collectrule" (removeRuleForm "global" "" .)}}{{end}}{{if canEditRule .}}{{template "editrule" (editRuleForm "global" "" . $.Edit)}}{{end}}</details></td>{{end}}
 </tr>
 {{end}}
 </tbody>

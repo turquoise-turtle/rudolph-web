@@ -106,7 +106,7 @@ type Options struct {
 	// TopListStaleAfter is how old a top list may be before its page warns
 	// that the ranker may have stopped; 0 means DefaultTopListStaleAfter.
 	TopListStaleAfter time.Duration
-	// Writer lets Rudolph.Admin add and remove rules, set temporary client
+	// Writer lets Rudolph.Admin add, change and remove rules, set temporary client
 	// modes, the fleet's holiday mode and the minimum Santa version, and add Macs to a Lockdown group. Nil keeps the view read-only: no forms are shown and the write
 	// routes do not exist. The audit trail is read through Store either way.
 	Writer store.Writer
@@ -193,7 +193,10 @@ func New(opts Options) (http.Handler, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	pages, err := parseTemplates(cliFuncs(clicmd.New(opts.CLIEnv)))
+	// The copy-and-paste commands are for deployments where the web view cannot make the change itself; with editing
+	// on no page shows them, to admins or viewers (owner decision, 2026-12-08).
+	showCLI := opts.Writer == nil
+	pages, err := parseTemplates(cliFuncs(clicmd.New(opts.CLIEnv)), template.FuncMap{"showCLI": func() bool { return showCLI }})
 	if err != nil {
 		return nil, err
 	}
@@ -278,6 +281,7 @@ func New(opts Options) (http.Handler, error) {
 		mux.Handle("GET /admin/rules/new", admin(s.newRule))
 		mux.Handle("POST /admin/rules", admin(s.addRule))
 		mux.Handle("POST /admin/rules/remove", admin(s.removeRule))
+		mux.Handle("POST /admin/rules/edit", admin(s.editRule))
 		mux.Handle("POST /admin/rules/collect", admin(s.setRuleCollection))
 		mux.Handle("POST /admin/machines/{id}/temporary-mode", admin(s.setTemporaryMode))
 		mux.Handle("POST /admin/machines/{id}/temporary-mode/end", admin(s.endTemporaryMode))
@@ -492,6 +496,8 @@ var funcs = template.FuncMap{
 	"ungrouped":       func() string { return store.UngroupedGroup },
 	"addRuleForm":     editFuncs["addRuleForm"],
 	"removeRuleForm":  editFuncs["removeRuleForm"],
+	"editRuleForm":    editFuncs["editRuleForm"],
+	"canEditRule":     editFuncs["canEditRule"],
 	"canCollect":      editFuncs["canCollect"],
 	"orDash": func(s string) string {
 		if s == "" {
@@ -557,6 +563,8 @@ func cliFuncs(b clicmd.Builder) template.FuncMap {
 		return str(b.Rule(verb, t, id, clicmd.Global()))
 	}
 	return template.FuncMap{
+		// Whether the pages show the commands at all; New replaces it when editing is on.
+		"showCLI": func() bool { return true },
 		// Most useful first: a signing ID rule survives updates and is
 		// narrower than a team ID; a CDHash or binary rule breaks on the next
 		// update, so it is the last resort.

@@ -658,6 +658,14 @@ func (s *server) storedMachine(ctx context.Context, id string) (store.Machine, e
 	return store.Machine{MachineID: id}, nil
 }
 
+// eventRow is an execution event with what the page adds to it.
+type eventRow struct {
+	store.ExecutionEvent
+	// AddRuleURL is the pre-filled add-rule page, for admins with editing on, when the event has an identifier a
+	// rule can take.
+	AddRuleURL string
+}
+
 func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	machine, bad1 := textFilter(q, "machine")
@@ -704,15 +712,26 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 		s.storeError(w, r, err)
 		return
 	}
+	// Admins with editing on get a link from each event to the pre-filled add-rule page, as on the top unknown list.
+	canEdit := s.canEdit(r)
+	rows := make([]eventRow, len(page.Items))
+	for i, e := range page.Items {
+		rows[i] = eventRow{ExecutionEvent: e}
+		if canEdit {
+			rows[i].AddRuleURL = newRuleURL(store.TopBinary{FileSHA256: e.FileSHA256, SigningID: e.SigningID, TeamID: e.TeamID})
+		}
+	}
 	s.render(w, r, http.StatusOK, "events", "Events", "events", struct {
 		Filter    store.EventFilter
 		Decisions []store.Decision
-		Events    []store.ExecutionEvent
+		Events    []eventRow
+		CanEdit   bool
 		Pager     pager
 	}{
 		Filter:    filter,
 		Decisions: store.Decisions,
-		Events:    page.Items,
+		Events:    rows,
+		CanEdit:   canEdit,
 		Pager: links("/events", url.Values{"machine": {machine}, "decision": {string(filter.Decision)}, "team_id": {teamID}},
 			nav, page.NextCursor),
 	})

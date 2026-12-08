@@ -33,9 +33,11 @@ var _ store.Writer = (*Store)(nil)
 
 // RudolphClient is what the writer needs of Rudolph's DynamoDB client: the
 // client of pkg/dynamodb, which also writes group rules and the index of
-// rules whose allowed executions are collected.
+// rules whose allowed executions are collected, and replaces a machine rule
+// only while it is still there.
 type RudolphClient interface {
 	rudolphdynamodb.DynamoDBClient
+	rudolphdynamodb.PutItemIfAPI
 	rudolphdynamodb.TransactUpdateExpressionAPI
 	rudolphdynamodb.UpdateExpressionAPI
 }
@@ -66,7 +68,7 @@ func (s *Store) rudolph(ctx context.Context) (RudolphClient, error) {
 	}
 	w, ok := c.(RudolphClient)
 	if !ok {
-		return nil, errors.New("dynamo: Rudolph's DynamoDB client cannot write group rules")
+		return nil, errors.New("dynamo: Rudolph's DynamoDB client cannot write group rules or replace rules conditionally")
 	}
 	s.writer = w
 	return w, nil
@@ -137,6 +139,15 @@ func (s *Store) AddRule(ctx context.Context, actor store.Actor, target store.Rul
 	var options []rules.RuleOption
 	if add.Rule.CustomMessage != "" {
 		options = append(options, rules.WithCustomMessage(add.Rule.CustomMessage))
+	}
+	if add.Rule.CustomURL != "" {
+		options = append(options, rules.WithCustomURL(add.Rule.CustomURL))
+	}
+	if add.Rule.EventDetailButtonLabel != "" {
+		options = append(options, rules.WithEventDetailButtonLabel(add.Rule.EventDetailButtonLabel))
+	}
+	if add.Rule.NotificationAppName != "" {
+		options = append(options, rules.WithNotificationAppName(add.Rule.NotificationAppName))
 	}
 	if add.Rule.CELExpr != "" {
 		options = append(options, rules.WithCELExpr(add.Rule.CELExpr))

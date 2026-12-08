@@ -24,7 +24,7 @@
 {{if .Events}}
 <div class="scroll">
 <table>
-<thead><tr><th>Time</th><th>Machine</th><th>Decision</th><th>File</th><th>Rudolph CLI</th><th>SHA-256</th><th>User</th><th>Team ID</th><th>Signing ID</th><th>CDHash</th></tr></thead>
+<thead><tr><th>Time</th><th>Machine</th><th>Decision</th><th>File</th>{{if showCLI}}<th>Rudolph CLI</th>{{end}}{{if .CanEdit}}<th>Rule</th>{{end}}<th>SHA-256</th><th>User</th><th>Team ID</th><th>Signing ID</th><th>CDHash</th></tr></thead>
 <tbody>
 {{range .Events}}
 <tr data-row>
@@ -32,11 +32,12 @@
   <td><a href="{{machineURL .MachineID}}">{{.MachineID}}</a></td>
   <td class="{{if .Decision.IsBlock}}block{{else}}allow{{end}}">{{.Decision}}</td>
   <td>{{.FileName}}<br><span class="muted">{{.FilePath}}</span>{{if .IdentityUnverified}}<br><span class="warn" title="Santa could not confirm the file it evaluated was the image that ran, so the hash and file details are not verified.">identity not verified</span>{{end}}</td>
-  <td>{{with eventCmdGroups .SigningID .TeamID .CDHash .FileSHA256 .MachineID}}<details class="cmds"><summary>Commands</summary>{{range $i, $g := .}}
+  {{if showCLI}}<td>{{with eventCmdGroups .SigningID .TeamID .CDHash .FileSHA256 .MachineID}}<details class="cmds"><summary>Commands</summary>{{range $i, $g := .}}
     <details class="cmd-type"{{if eq $i 0}} open{{end}}><summary>{{$g.Label}} <code>{{$g.Identifier}}</code></summary><ul>
       {{range $g.Commands}}{{template "cmd" .}}{{end}}
     </ul></details>{{end}}
-  </details>{{end}}</td>
+  </details>{{end}}</td>{{end}}
+  {{if $.CanEdit}}<td>{{if .AddRuleURL}}<a href="{{.AddRuleURL}}">Add a rule</a>{{else}}—{{end}}</td>{{end}}
   <td class="hash"><code>{{.FileSHA256}}</code></td>
   <td>{{.ExecutingUser}}</td>
   <td>{{.TeamID}}</td>

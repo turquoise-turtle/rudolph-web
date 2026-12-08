@@ -1,7 +1,10 @@
 package web
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -77,6 +80,8 @@ type ruleFormData struct {
 	Identifier string
 	Policy     store.Policy
 	Open       bool
+	// Seen stands for Rule as the edit form shows it (ruleSeen).
+	Seen string
 }
 
 var editFuncs = map[string]any{
@@ -90,7 +95,40 @@ var editFuncs = map[string]any{
 		d.setID(id)
 		return d
 	},
-	"canCollect": canCollect,
+	"editRuleForm": func(target, id string, r store.Rule, e editForms) ruleFormData {
+		d := ruleFormData{Target: target, Rule: r, Edit: e, Seen: ruleSeen(r)}
+		d.setID(id)
+		return d
+	},
+	"canCollect":  canCollect,
+	"canEditRule": canEditRule,
+}
+
+// canEditRule reports whether a rule row gets the edit form: a rule in
+// force whose policy the form can show. A rule with any other policy (the
+// legacy ALLOWLIST_TRANSITIVE) can only be removed.
+func canEditRule(r store.Rule) bool {
+	return r.State == store.RuleStateInForce && slices.Contains(store.AddablePolicies, r.Policy)
+}
+
+// ruleSeen stands for everything of a rule the edit form shows, in a hidden
+// field. A form whose value no longer matches the stored rule was drawn
+// before someone else changed the rule, and saving it would overwrite a
+// change the person has not seen. It is not a secret and guards nothing
+// else: each field is length-prefixed only so that no two rules share one.
+func ruleSeen(r store.Rule) string {
+	expires := int64(0)
+	if !r.ExpiresAt.IsZero() {
+		expires = r.ExpiresAt.Unix()
+	}
+	h := sha256.New()
+	for _, v := range []string{
+		string(r.Policy), r.CustomMessage, r.CustomURL, r.EventDetailButtonLabel, r.NotificationAppName,
+		r.Description, r.CELExpr, strconv.FormatInt(expires, 10),
+	} {
+		fmt.Fprintf(h, "%d:%s,", len(v), v)
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // canCollect reports whether a rule gets a button to collect its allowed
@@ -228,6 +266,178 @@ func (s *server) addRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, back, http.StatusSeeOther)
+}
+
+// oneLine is a value as a single-line input shows and posts it: browsers
+// drop line breaks from such an input, so a stored value with one would
+// otherwise look changed by a form nobody touched.
+func oneLine(v string) string {
+	return strings.TrimSpace(strings.NewReplacer("\r", "", "\n", "").Replace(v))
+}
+
+// manyLines is a textarea's value with the line breaks browsers post (CRLF)
+// read as the ones stored.
+func manyLines(v string) string {
+	return strings.TrimSpace(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(v))
+}
+
+// editRule changes an existing rule from its row's form. Every edit is one
+// write through the store's UpdateRule, recorded as one rule.update (owner
+// decision, 2026-12-09), whatever changed: the policy, a CEL expression, the
+// messages, the description or a machine rule's expiry, of a global, machine
+// or group rule. The rule is never removed and added again, so no Mac is
+// without it in between and a failed write leaves it as it was.
+func (s *server) editRule(w http.ResponseWriter, r *http.Request) {
+	if !s.parseForm(w, r) {
+		return
+	}
+	f := r.PostForm
+	target, back, ok := formTarget(f)
+	if !ok {
+		s.renderError(w, r, http.StatusBadRequest, "Not saved: unknown target.")
+		return
+	}
+	ruleType := store.RuleType(f.Get("type"))
+	if !slices.Contains(store.RuleTypes, ruleType) {
+		s.renderError(w, r, http.StatusBadRequest, "Not saved: unknown rule type.")
+		return
+	}
+	identifier := strings.TrimSpace(f.Get("identifier"))
+	policy := store.Policy(f.Get("policy"))
+	if !slices.Contains(store.AddablePolicies, policy) {
+		s.renderError(w, r, http.StatusBadRequest, "Not saved: a rule cannot have this policy. To take a rule away, remove it.")
+		return
+	}
+	// Blank keeps a machine rule's expiry; anything else sets it from now, as on the add form.
+	var newExpiry *time.Time
+	expires := strings.TrimSpace(f.Get("expires"))
+	switch {
+	case expires == "":
+	case target.Kind != store.TargetMachine:
+		s.renderError(w, r, http.StatusBadRequest, "Not saved: only machine rules expire.")
+		return
+	case expires == "never":
+		newExpiry = &time.Time{}
+	default:
+		d, ok := parseDuration(expires)
+		if !ok || d < minMachineRuleExpiry || d > maxMachineRuleExpiry {
+			s.renderError(w, r, http.StatusBadRequest, "Not saved: the new expiry must be from 1h to 90d, such as 90m, 2h, 3d or 1w, or never; leave it blank to keep the rule's expiry.")
+			return
+		}
+		at := s.now().Add(d).UTC()
+		newExpiry = &at
+	}
+
+	const gone = "There is no such rule to change: it may have been removed, or Rudolph has nothing for this machine."
+	actor := actorOf(r)
+	cur, err := s.writer.GetRule(r.Context(), target, ruleType, identifier)
+	if err != nil {
+		s.writeError(w, r, err, gone)
+		return
+	}
+	switch {
+	case cur.State == store.RuleStateRemoving:
+		s.renderError(w, r, http.StatusConflict, "Not saved: this rule is being removed. Add it again instead.")
+		return
+	case cur.State == store.RuleStateExpired, !cur.ExpiresAt.IsZero() && !cur.ExpiresAt.After(s.now()):
+		// Changing it would look successful and change nothing on the Mac.
+		s.renderError(w, r, http.StatusBadRequest, "Not saved: this rule has expired. Add it again with a new expiry.")
+		return
+	case f.Get("seen") != ruleSeen(cur):
+		s.renderError(w, r, http.StatusConflict, "Not saved: this rule was changed since this page was loaded. Reload it to see the rule as it is now, and make your change again.")
+		return
+	}
+
+	// The form showed the rule as it is stored, so a field differs only if the person changed it. An unchanged
+	// field keeps its stored bytes; a changed one is trimmed, as on the add form.
+	changed := func(posted, stored string) (string, bool) {
+		if oneLine(posted) == oneLine(stored) {
+			return stored, false
+		}
+		return strings.TrimSpace(posted), true
+	}
+	var change store.RuleChange
+	differs := false
+	if policy != cur.Policy {
+		change.Policy, differs = &policy, true
+	}
+	for _, m := range []struct {
+		name   string
+		stored string
+		change **string
+	}{
+		{"custom_message", cur.CustomMessage, &change.CustomMessage},
+		{"custom_url", cur.CustomURL, &change.CustomURL},
+		{"event_detail_button_label", cur.EventDetailButtonLabel, &change.EventDetailButtonLabel},
+		{"notification_app_name", cur.NotificationAppName, &change.NotificationAppName},
+		{"description", cur.Description, &change.Description},
+	} {
+		if v, ok := changed(f.Get(m.name), m.stored); ok {
+			*m.change, differs = &v, true
+		}
+	}
+	if d := change.Description; d != nil && len(*d) > maxDescriptionBytes {
+		s.renderError(w, r, http.StatusBadRequest, "Not saved: the description is longer than "+strconv.Itoa(maxDescriptionBytes)+" bytes.")
+		return
+	}
+	if newExpiry != nil && !newExpiry.Equal(cur.ExpiresAt) {
+		change.ExpiresAt, differs = newExpiry, true
+	}
+	celPosted := manyLines(f.Get("cel_expr"))
+	celChanged := celPosted != manyLines(cur.CELExpr)
+	switch {
+	case policy == store.PolicyCEL:
+		expr := cur.CELExpr
+		if celChanged {
+			expr = celPosted
+		}
+		if expr == "" {
+			s.renderError(w, r, http.StatusBadRequest, "Not saved: a CEL rule needs an expression in the CEL expression box.")
+			return
+		}
+		// A policy change clears the stored expression, so a rule that becomes a CEL rule is sent the one in the box
+		// even when the box was not touched.
+		if celChanged || policy != cur.Policy {
+			if err := santacel.Check(expr); err != nil {
+				s.renderError(w, r, http.StatusBadRequest, "Not saved: Santa would not accept this CEL expression: "+err.Error())
+				return
+			}
+			change.CELExpr, differs = &expr, true
+		}
+	case celChanged && celPosted != "":
+		// Left as drawn, the expression of a rule changed away from CEL is dropped with the policy, as rudolph rule
+		// update does; one typed in is a mistake to point out.
+		s.renderError(w, r, http.StatusBadRequest, "Not saved: a CEL expression goes only with the CEL policy; choose CEL, or leave the CEL expression box as it was for a "+string(policy)+" rule.")
+		return
+	}
+	if !differs {
+		// Nothing differs from the stored rule, so nothing is written or recorded.
+		http.Redirect(w, r, back, http.StatusSeeOther)
+		return
+	}
+
+	err = s.writer.UpdateRule(r.Context(), actor, target, ruleType, identifier, change)
+	switch {
+	case err == nil, errors.Is(err, store.ErrNothingToChange):
+		// A second click, or the same change made with the CLI meanwhile, leaves the rule as asked.
+		http.Redirect(w, r, back, http.StatusSeeOther)
+	case errors.Is(err, store.ErrCollectionNotKept):
+		s.log.Error("rule changed but no longer collecting", "path", r.URL.Path, "target", target.AuditTarget(), "type", ruleType, "identifier", identifier, "err", err)
+		msg := fmt.Sprintf("The %s rule %s was changed, but collecting its allowed executions could not be switched back on, so they are not being stored. Reload the page you came from and turn collection on again from the rule's Change fold.", ruleType, identifier)
+		if errors.Is(err, store.ErrNotAudited) {
+			msg += " The change could not be recorded in the audit trail either. Tell whoever looks after Rudolph."
+		} else {
+			msg += " The audit trail records the change as having ended collection."
+		}
+		s.renderError(w, r, http.StatusInternalServerError, msg)
+	case errors.Is(err, store.ErrNotAudited), errors.Is(err, store.ErrInvalidArgument), errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrUnavailable):
+		s.writeError(w, r, err, gone)
+	default:
+		s.log.Error("rule edit not saved", "path", r.URL.Path, "target", target.AuditTarget(), "type", ruleType, "identifier", identifier, "err", err)
+		// "Could not be saved", not "was not saved": a write that timed out may still have been made. The AWS error
+		// stays in the log.
+		s.renderError(w, r, http.StatusInternalServerError, fmt.Sprintf("The change to the %s rule %s could not be saved, and nothing was recorded in the audit trail. The rule should be as it was: an edit is a single write, so it is never half made. Reload the page you came from to check the rule before trying again.", ruleType, identifier))
+	}
 }
 
 // prefillChoice is one identifier the pre-filled add-rule page may offer: the

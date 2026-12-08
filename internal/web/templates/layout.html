@@ -168,6 +168,44 @@ so removing asks nothing more than the clearly labelled button. */}}
   <button type="submit" class="danger">Remove rule</button>
 </form>
 {{end}}
+{{/* Changes a rule from its row. seen stands for the rule as the page showed
+it, so a rule changed meanwhile is not overwritten unseen. */}}
+{{define "editrule"}}
+<form class="edit-form" method="post" action="/admin/rules/edit">
+  <input type="hidden" name="target" value="{{verbatim .Target}}">
+  {{with .Machine}}<input type="hidden" name="machine" value="{{verbatim .}}">{{end}}
+  {{with .Group}}<input type="hidden" name="group" value="{{verbatim .}}">{{end}}
+  <input type="hidden" name="type" value="{{verbatim .Rule.RuleType}}">
+  <input type="hidden" name="identifier" value="{{verbatim .Rule.Identifier}}">
+  <input type="hidden" name="seen" value="{{.Seen}}">
+  <label>Policy
+    <select name="policy" required>{{range .Edit.Policies}}<option value="{{verbatim .}}"{{if eq . $.Rule.Policy}} selected{{end}}>{{.}}</option>{{end}}</select>
+  </label>
+  <label>Custom message <span class="hint">(shown when blocked)</span>
+    <input name="custom_message" maxlength="4096" size="30" value="{{verbatim .Rule.CustomMessage}}">
+  </label>
+  <label>Custom URL <span class="hint">(opened from the block dialog)</span>
+    <input name="custom_url" maxlength="4096" size="30" autocomplete="off" spellcheck="false" value="{{verbatim .Rule.CustomURL}}">
+  </label>
+  <label>Event detail button label
+    <input name="event_detail_button_label" maxlength="256" size="20" value="{{verbatim .Rule.EventDetailButtonLabel}}">
+  </label>
+  <label>Notification app name
+    <input name="notification_app_name" maxlength="256" size="20" value="{{verbatim .Rule.NotificationAppName}}">
+  </label>
+  <label>Description <span class="hint">(for people)</span>
+    <input name="description" maxlength="1024" size="30" value="{{verbatim .Rule.Description}}">
+  </label>
+  <label class="cel-expr">CEL expression <span class="hint">(for the CEL policy only)</span>
+    <textarea name="cel_expr" rows="3" cols="60" maxlength="16384" autocomplete="off" spellcheck="false">{{verbatim .Rule.CELExpr}}</textarea>
+  </label>
+  {{if eq .Target "machine"}}<label>New expiry <span class="hint">(blank keeps it; 1h to 90d from now, e.g. 2h, 3d or 1w; 'never' for no expiry)</span>
+    <input name="expires" size="8" autocomplete="off" title="Leave blank to keep the rule's expiry. m = minutes, h = hours, d = days, w = weeks, counted from now, from 1h to 90d; type 'never' for a rule that does not expire.">
+  </label>{{end}}
+  <button type="submit">Save changes</button>
+</form>
+<p class="hint">The rule is changed in one write and stays in force throughout.{{if eq .Target "group"}} A group rule changed to a policy that does not allow stops collecting its allowed executions.{{end}} Macs get the change at their next sync.</p>
+{{end}}
 {{/* Turns collection of a rule's allowed executions on or off: off when it
 collects, else on. */}}
 {{define "collectrule"}}

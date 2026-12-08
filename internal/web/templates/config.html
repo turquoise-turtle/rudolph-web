@@ -46,11 +46,11 @@
 </form>
 {{end}}
 {{end}}
-<details class="cmds"><summary>Commands</summary><ul>
+{{if showCLI}}<details class="cmds"><summary>Commands</summary><ul>
 {{with .Preview}}{{template "cmd" (cmd (printf "Set it to %s" .Candidate) (cliFleetMinVersion .Candidate))}}{{end}}
 {{template "cmd" (cmd "Turn the check off" (cliFleetMinVersion "off"))}}
 {{template "cmd" (cmd "Return to the default" (cliFleetMinVersion ""))}}
-</ul></details>
+</ul></details>{{end}}
 {{end}}
 </section>
 {{end}}
