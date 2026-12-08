@@ -29,18 +29,49 @@ package dynamo_test
 //   - Audited once as rule.update on the target with the CLI's summary: "<TYPE> rule <identifier> <new policy>" then
 //     "policy was <old>", "rule options changed", "expires <RFC 3339 UTC|never>" for what changed, comma-separated.
 //   - Nothing different from the rule as stored: store.ErrNothingToChange, nothing written or recorded.
-//   - Refused with store.ErrInvalidArgument, nothing written: the CEL or REMOVE policy, an expiry on a global rule, a
-//     group rule (Rudolph updates only a group rule's collection, SetRuleCollection), and a machine rule that has
+//   - Refused with store.ErrInvalidArgument, nothing written: the REMOVE policy, the CEL policy without an
+//     expression, an expression with any other policy, an expiry on a global rule, and a machine rule that has
 //     expired (the message says so) or is being removed. No such rule: store.ErrNotFound.
+//
+// Every edit is one write (owner decision, 2026-12-09; internal/web/rule_edit_test.go has the summaries' wording).
+// UpdateRule also changes, in the same single write, what `rudolph rule update` cannot:
+//
+//	type RuleChange struct {
+//		...
+//		Description *string // any rule
+//		CELExpr     *string // with the CEL policy, given or kept; Policy may now be CEL when an expression comes with it
+//	}
+//
+// (reached by reflection here, so that the rest of this package compiles before they exist), and it takes group
+// targets: a group rule (the Macs in no group's included) is written again whole with Rudolph's groups.PutRule. So:
+//   - A global rule is written with Rudolph's globalrules.ReplaceGlobalRule (or its policy update, for a policy change
+//     alone): the rules feed gets the rewritten rule, never a REMOVE, and the row keeps CollectAllowedEvents and its
+//     place in the collection index's Global set.
+//   - A machine rule is written with machinerules.ReplaceMachineRule (or its policy update): the row stays in force
+//     (no DeleteOnNextSync, not REMOVE), keeps its expiry unless the change gives one, and keeps collection.
+//   - A group rule's write bumps the group's RulesVersion, so member Macs download it. groups.PutRule drops the
+//     collection flag and the index entry; an allowing rule (ALLOWLIST, ALLOWLIST_COMPILER) that was collecting is
+//     collecting again afterwards (groups.SetCollectAllowedEvents), a rule moved to any other policy is not, as
+//     Rudolph flags only allowing group rules, and the summary then ends "collect allowed events false".
+//   - Still one rule.update, never rule.remove or rule.add. Summaries add "CEL expression changed" (after "policy
+//     was"; only when the new rule has an expression that differs) and "description changed" (after "rule options
+//     changed", before "expires").
+//   - A rule removed since it was read is not brought back: store.ErrNotFound, nothing written.
 
 import (
 	"errors"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/airbnb/rudolph/pkg/model/feedrules"
+	"github.com/airbnb/rudolph/pkg/model/machinerules"
+	rtypes "github.com/airbnb/rudolph/pkg/types"
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
 	awsdynamodb "github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
@@ -149,17 +180,14 @@ func TestWriter_UpdateRule_GlobalInPlace(t *testing.T) {
 		t.Errorf("an update to what is stored: %v, want ErrNothingToChange", err)
 	}
 	for name, change := range map[string]store.RuleChange{
-		"CEL":    {Policy: ptr(store.PolicyCEL)},
-		"REMOVE": {Policy: ptr(store.PolicyRemove)},
-		"expiry": {ExpiresAt: ptr(time.Now().Add(2 * time.Hour))},
+		"CEL without an expression": {Policy: ptr(store.PolicyCEL)},
+		"REMOVE":                    {Policy: ptr(store.PolicyRemove)},
+		"expiry":                    {ExpiresAt: ptr(time.Now().Add(2 * time.Hour))},
+		"expression, not CEL":       withString(t, store.RuleChange{}, "CELExpr", "args.exists(a, a == '--force') ? BLOCKLIST : ALLOWLIST"),
 	} {
 		if err := st.UpdateRule(ctx, writerActor, global, store.RuleTypeBinary, writerSHA, change); !errors.Is(err, store.ErrInvalidArgument) {
 			t.Errorf("%s: %v, want ErrInvalidArgument", name, err)
 		}
-	}
-	if err := st.UpdateRule(ctx, writerActor, store.RuleTarget{Kind: store.TargetGroup, Group: store.UngroupedGroup}, store.RuleTypeBinary, writerSHA,
-		store.RuleChange{Policy: ptr(store.PolicyBlocklist)}); !errors.Is(err, store.ErrInvalidArgument) {
-		t.Errorf("a group rule: %v, want ErrInvalidArgument", err)
 	}
 	if err := st.UpdateRule(ctx, writerActor, global, store.RuleTypeBinary, strings.Repeat("cd", 32), store.RuleChange{Policy: ptr(store.PolicyBlocklist)}); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("a missing rule: %v, want ErrNotFound", err)
@@ -272,5 +300,343 @@ func TestWriter_UpdateRule_MachineRuleBeingRemovedRefused(t *testing.T) {
 	}
 	if n := len(auditTrail(t, st)); n != 2 {
 		t.Errorf("%d audit entries, want the rule.add and rule.remove only", n)
+	}
+}
+
+// withString returns change with its *string field name set to v. RuleChange's Description and CELExpr are reached
+// by reflection, so that the rest of this package compiles before they exist.
+func withString(t *testing.T, change store.RuleChange, name, v string) store.RuleChange {
+	t.Helper()
+	f := reflect.ValueOf(&change).Elem().FieldByName(name)
+	if !f.IsValid() || f.Kind() != reflect.Pointer || f.Type().Elem().Kind() != reflect.String {
+		t.Fatalf("store.RuleChange has no *string field %s: every rule edit is one UpdateRule", name)
+	}
+	f.Set(reflect.ValueOf(&v))
+	return change
+}
+
+// feedRows returns the rules feed's rows for writerSHA, oldest first (the feed's sort key starts with the time).
+func feedRows(t *testing.T) []feedrules.FeedRuleRow {
+	t.Helper()
+	out, err := ddblocal.Raw(t).Query(ctx, &awsdynamodb.QueryInput{
+		TableName:                 aws.String(ddblocal.TableName),
+		KeyConditionExpression:    aws.String("PK = :pk"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":pk": s(feedrules.Partition)},
+		ConsistentRead:            aws.Bool(true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []feedrules.FeedRuleRow
+	if err := attributevalue.UnmarshalListOfMaps(out.Items, &rows); err != nil {
+		t.Fatal(err)
+	}
+	return slices.DeleteFunc(rows, func(r feedrules.FeedRuleRow) bool { return r.Identifier != writerSHA })
+}
+
+// newestFeedRule checks that the rules feed never told Macs to remove the rule, and returns its newest row.
+func newestFeedRule(t *testing.T) feedrules.FeedRuleRow {
+	t.Helper()
+	rows := feedRows(t)
+	if len(rows) == 0 {
+		t.Fatal("the rules feed has no row for the rule")
+	}
+	for _, r := range rows {
+		if r.Policy == rtypes.RulePolicyRemove {
+			t.Errorf("the rules feed has a REMOVE row for the rule (%s): an edit must not remove it from the Macs", r.SortKey)
+		}
+	}
+	return rows[len(rows)-1]
+}
+
+func rawMachineRule(t *testing.T) machinerules.MachineRuleRow {
+	t.Helper()
+	out, err := ddblocal.Raw(t).GetItem(ctx, &awsdynamodb.GetItemInput{
+		TableName:      aws.String(ddblocal.TableName),
+		Key:            map[string]types.AttributeValue{"PK": s("MachineRules#" + machineA), "SK": s("Binary#" + writerSHA)},
+		ConsistentRead: aws.Bool(true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Item) == 0 {
+		t.Fatal("the machine rule's row is gone")
+	}
+	var row machinerules.MachineRuleRow
+	if err := attributevalue.UnmarshalMap(out.Item, &row); err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+func groupRule(t *testing.T, st *dynamo.Store, group string) (store.Rule, bool) {
+	t.Helper()
+	p, err := st.ListGroupRules(ctx, group, store.PageRequest{Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range p.Items {
+		if r.RuleType == store.RuleTypeBinary && r.Identifier == writerSHA {
+			return r, true
+		}
+	}
+	return store.Rule{}, false
+}
+
+func TestWriter_UpdateRule_GlobalDescriptionAndCELInOneWrite(t *testing.T) {
+	st := newStore(t)
+	global := store.RuleTarget{Kind: store.TargetGlobal}
+	key := "Binary#" + writerSHA
+	expr := "args.exists(a, a == '--force') ? BLOCKLIST : ALLOWLIST"
+	other := "args.exists(a, a in ['remove', '-R']) ? BLOCKLIST : ALLOWLIST"
+	if err := st.AddRule(ctx, writerActor, global, store.NewRule{RuleType: store.RuleTypeBinary, Identifier: writerSHA, Policy: store.PolicyAllowlist,
+		CustomMessage: "Approved", CustomURL: "https://help.example.com/approved", EventDetailButtonLabel: "Ask IT", NotificationAppName: "Lab Tool",
+		Description: "lab tool"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetRuleCollection(ctx, writerActor, global, store.RuleTypeBinary, writerSHA, true); err != nil {
+		t.Fatal(err)
+	}
+	kept := func(what string, r store.Rule) {
+		t.Helper()
+		if r.CustomMessage != "Approved" || r.CustomURL != "https://help.example.com/approved" || r.EventDetailButtonLabel != "Ask IT" ||
+			r.NotificationAppName != "Lab Tool" || !r.CollectAllowedEvents || r.State != store.RuleStateInForce {
+			t.Errorf("after %s %+v; want the messages, URL, label, app name and collection kept, in force", what, r)
+		}
+		if !slices.Contains(collectionIndex(t, "Global"), key) {
+			t.Errorf("after %s the collection index's Global set %v lacks %s", what, collectionIndex(t, "Global"), key)
+		}
+	}
+
+	// A description.
+	if err := st.UpdateRule(ctx, writerActor, global, store.RuleTypeBinary, writerSHA, withString(t, store.RuleChange{}, "Description", "lab tool, approved")); err != nil {
+		t.Fatal(err)
+	}
+	r := mustFindRule(t, st, global)
+	if r.Description != "lab tool, approved" || r.Policy != store.PolicyAllowlist {
+		t.Errorf("after a description update %+v; want ALLOWLIST with the new description", r)
+	}
+	kept("a description update", r)
+	lastUpdate(t, st, 3, "global", "BINARY rule "+writerSHA+" ALLOWLIST, description changed")
+	if f := newestFeedRule(t); f.Policy != rtypes.RulePolicyAllowlist || f.CustomMessage != "Approved" {
+		t.Errorf("the feed's newest row for the rule %+v; want the rule as rewritten (ALLOWLIST, its message)", f)
+	}
+
+	// To CEL.
+	change := withString(t, store.RuleChange{Policy: ptr(store.PolicyCEL)}, "CELExpr", expr)
+	if err := st.UpdateRule(ctx, writerActor, global, store.RuleTypeBinary, writerSHA, change); err != nil {
+		t.Fatal(err)
+	}
+	r = mustFindRule(t, st, global)
+	if r.Policy != store.PolicyCEL || r.CELExpr != expr || r.Description != "lab tool, approved" {
+		t.Errorf("after a change to CEL %+v; want CEL with the expression and the description kept", r)
+	}
+	kept("a change to CEL", r)
+	if _, ok := findRule(t, st, global, store.RuleFilter{Policy: store.PolicyCEL}); !ok {
+		t.Error("the rule is not listed under CEL: the policy index did not follow")
+	}
+	lastUpdate(t, st, 4, "global", "BINARY rule "+writerSHA+" CEL, policy was ALLOWLIST, CEL expression changed")
+	if f := newestFeedRule(t); f.Policy != rtypes.RulePolicyCEL || f.CELExpr != expr || f.CustomMessage != "Approved" {
+		t.Errorf("the feed's newest row for the rule %+v; want the CEL rule with its expression and message", f)
+	}
+
+	// A new expression.
+	if err := st.UpdateRule(ctx, writerActor, global, store.RuleTypeBinary, writerSHA, withString(t, store.RuleChange{}, "CELExpr", other)); err != nil {
+		t.Fatal(err)
+	}
+	if r = mustFindRule(t, st, global); r.Policy != store.PolicyCEL || r.CELExpr != other {
+		t.Errorf("after a new expression %+v", r)
+	}
+	kept("a new expression", r)
+	lastUpdate(t, st, 5, "global", "BINARY rule "+writerSHA+" CEL, CEL expression changed")
+	if f := newestFeedRule(t); f.CELExpr != other {
+		t.Errorf("the feed's newest row for the rule has the expression %q, want %q", f.CELExpr, other)
+	}
+
+	// Unchanged.
+	if err := st.UpdateRule(ctx, writerActor, global, store.RuleTypeBinary, writerSHA, withString(t, store.RuleChange{}, "Description", "lab tool, approved")); !errors.Is(err, store.ErrNothingToChange) {
+		t.Errorf("the stored description again: %v, want ErrNothingToChange", err)
+	}
+	if n := len(auditTrail(t, st)); n != 5 {
+		t.Errorf("%d audit entries, want 5", n)
+	}
+
+	// Removed since: not brought back.
+	if err := st.RemoveRule(ctx, writerActor, global, store.RuleTypeBinary, writerSHA); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateRule(ctx, writerActor, global, store.RuleTypeBinary, writerSHA, withString(t, store.RuleChange{}, "Description", "back")); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a description for a removed rule: %v, want ErrNotFound", err)
+	}
+	if r, ok := findRule(t, st, global, store.RuleFilter{}); ok {
+		t.Errorf("a removed rule was written again: %+v", r)
+	}
+	if n := len(auditTrail(t, st)); n != 6 {
+		t.Errorf("%d audit entries, want 6 (the rule.remove the last)", n)
+	}
+}
+
+func TestWriter_UpdateRule_MachineDescriptionAndCELInOneWrite(t *testing.T) {
+	st := newStore(t)
+	machine := store.RuleTarget{Kind: store.TargetMachine, MachineID: machineA}
+	target := "machine:" + machineA
+	key := "Binary#" + writerSHA
+	expr := "args.exists(a, a == '--force') ? BLOCKLIST : ALLOWLIST"
+	expires := time.Unix(time.Now().Add(2*time.Hour).Unix(), 0).UTC()
+	if err := st.AddRule(ctx, writerActor, machine, store.NewRule{RuleType: store.RuleTypeBinary, Identifier: writerSHA, Policy: store.PolicyAllowlist,
+		CustomMessage: "One Mac", Description: "lab week", ExpiresAt: expires}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetRuleCollection(ctx, writerActor, machine, store.RuleTypeBinary, writerSHA, true); err != nil {
+		t.Fatal(err)
+	}
+	inForce := func(what string) machinerules.MachineRuleRow {
+		t.Helper()
+		row := rawMachineRule(t)
+		if row.DeleteOnNextSync || row.Policy == rtypes.RulePolicyRemove || row.ExpiresAfter != expires.Unix() || !row.CollectAllowedEvents || row.CustomMessage != "One Mac" {
+			t.Errorf("after %s the row %+v; want it in force (no DeleteOnNextSync, not REMOVE), expiring at %s, collecting, with its message", what, row, expires)
+		}
+		if !slices.Contains(collectionIndex(t, "Machine#"+machineA), key) {
+			t.Errorf("after %s the collection index lacks %s", what, key)
+		}
+		return row
+	}
+
+	if err := st.UpdateRule(ctx, writerActor, machine, store.RuleTypeBinary, writerSHA, withString(t, store.RuleChange{}, "Description", "lab fortnight")); err != nil {
+		t.Fatal(err)
+	}
+	if row := inForce("a description update"); row.Description != "lab fortnight" || row.Policy != rtypes.RulePolicyAllowlist {
+		t.Errorf("after a description update %+v; want ALLOWLIST with the new description", row)
+	}
+	if r := mustFindRule(t, st, machine); r.State != store.RuleStateInForce || r.Description != "lab fortnight" {
+		t.Errorf("read back as %+v; want in force with the new description", r)
+	}
+	lastUpdate(t, st, 3, target, "BINARY rule "+writerSHA+" ALLOWLIST, description changed")
+
+	change := withString(t, store.RuleChange{Policy: ptr(store.PolicyCEL)}, "CELExpr", expr)
+	if err := st.UpdateRule(ctx, writerActor, machine, store.RuleTypeBinary, writerSHA, change); err != nil {
+		t.Fatal(err)
+	}
+	if row := inForce("a change to CEL"); row.Policy != rtypes.RulePolicyCEL || row.CELExpr != expr || row.Description != "lab fortnight" {
+		t.Errorf("after a change to CEL %+v; want CEL with the expression and the description kept", row)
+	}
+	lastUpdate(t, st, 4, target, "BINARY rule "+writerSHA+" CEL, policy was ALLOWLIST, CEL expression changed")
+
+	// Being removed: refused, and the row stays marked for removal.
+	if err := st.RemoveRule(ctx, writerActor, machine, store.RuleTypeBinary, writerSHA); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateRule(ctx, writerActor, machine, store.RuleTypeBinary, writerSHA, withString(t, store.RuleChange{}, "Description", "back")); !errors.Is(err, store.ErrInvalidArgument) && !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a description for a rule being removed: %v, want it refused (ErrInvalidArgument or ErrNotFound)", err)
+	}
+	if row := rawMachineRule(t); !row.DeleteOnNextSync && row.Policy != rtypes.RulePolicyRemove {
+		t.Errorf("the rule being removed was brought back: %+v", row)
+	}
+	if n := len(auditTrail(t, st)); n != 5 {
+		t.Errorf("%d audit entries, want 5 (the rule.remove the last)", n)
+	}
+}
+
+func TestWriter_UpdateRule_GroupRuleInOneWrite(t *testing.T) {
+	st := newStore(t)
+	if _, err := st.CreateGroup(ctx, writerActor, "editors", "", true); err != nil {
+		t.Fatal(err)
+	}
+	editors := store.RuleTarget{Kind: store.TargetGroup, Group: "editors"}
+	key := "Binary#" + writerSHA
+	expr := "args.exists(a, a == '--force') ? BLOCKLIST : ALLOWLIST"
+	if err := st.AddRule(ctx, writerActor, editors, store.NewRule{RuleType: store.RuleTypeBinary, Identifier: writerSHA, Policy: store.PolicyAllowlist,
+		CustomMessage: "Team msg", CustomURL: "https://help.example.com/team", Description: "team tool"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetRuleCollection(ctx, writerActor, editors, store.RuleTypeBinary, writerSHA, true); err != nil {
+		t.Fatal(err)
+	}
+	version := rulesVersionOf(t, "editors")
+	bumped := func(what string) {
+		t.Helper()
+		got := rulesVersionOf(t, "editors")
+		if got <= version {
+			t.Errorf("after %s editors' RulesVersion is %d, was %d: member Macs would not download the change", what, got, version)
+		}
+		version = got
+	}
+	collecting := func(what string, want bool) {
+		t.Helper()
+		r, ok := groupRule(t, st, "editors")
+		if !ok {
+			t.Fatalf("after %s editors has no rule %s", what, writerSHA)
+		}
+		if r.CollectAllowedEvents != want || slices.Contains(collectionIndex(t, "Group#editors"), key) != want {
+			t.Errorf("after %s the rule collects %v and the index Group#editors is %v; want collecting %v in both", what, r.CollectAllowedEvents, collectionIndex(t, "Group#editors"), want)
+		}
+	}
+
+	if err := st.UpdateRule(ctx, writerActor, editors, store.RuleTypeBinary, writerSHA, store.RuleChange{CustomMessage: ptr("Team approved")}); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := groupRule(t, st, "editors"); r.CustomMessage != "Team approved" || r.CustomURL != "https://help.example.com/team" || r.Description != "team tool" || r.Policy != store.PolicyAllowlist {
+		t.Errorf("after a message update %+v; want the new message with the rest kept", r)
+	}
+	collecting("a message update", true)
+	bumped("a message update")
+	lastUpdate(t, st, 4, "group:editors", "BINARY rule "+writerSHA+" ALLOWLIST, rule options changed")
+
+	if err := st.UpdateRule(ctx, writerActor, editors, store.RuleTypeBinary, writerSHA, withString(t, store.RuleChange{}, "Description", "team tools")); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := groupRule(t, st, "editors"); r.Description != "team tools" || r.CustomMessage != "Team approved" || r.Policy != store.PolicyAllowlist {
+		t.Errorf("after a description update %+v", r)
+	}
+	collecting("a description update", true)
+	bumped("a description update")
+	lastUpdate(t, st, 5, "group:editors", "BINARY rule "+writerSHA+" ALLOWLIST, description changed")
+
+	// A policy that cannot collect: Rudolph flags only allowing group rules.
+	if err := st.UpdateRule(ctx, writerActor, editors, store.RuleTypeBinary, writerSHA, store.RuleChange{Policy: ptr(store.PolicyBlocklist)}); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := groupRule(t, st, "editors"); r.Policy != store.PolicyBlocklist || r.Description != "team tools" || r.CustomMessage != "Team approved" {
+		t.Errorf("after a policy update %+v", r)
+	}
+	collecting("a change to BLOCKLIST", false)
+	bumped("a change to BLOCKLIST")
+	lastUpdate(t, st, 6, "group:editors", "BINARY rule "+writerSHA+" BLOCKLIST, policy was ALLOWLIST, collect allowed events false")
+
+	change := withString(t, store.RuleChange{Policy: ptr(store.PolicyCEL)}, "CELExpr", expr)
+	if err := st.UpdateRule(ctx, writerActor, editors, store.RuleTypeBinary, writerSHA, change); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := groupRule(t, st, "editors"); r.Policy != store.PolicyCEL || r.CELExpr != expr || r.Description != "team tools" || r.CustomMessage != "Team approved" {
+		t.Errorf("after a change to CEL %+v", r)
+	}
+	bumped("a change to CEL")
+	lastUpdate(t, st, 7, "group:editors", "BINARY rule "+writerSHA+" CEL, policy was BLOCKLIST, CEL expression changed")
+
+	// The Macs in no group.
+	ungrouped := store.RuleTarget{Kind: store.TargetGroup, Group: store.UngroupedGroup}
+	if err := st.AddRule(ctx, writerActor, ungrouped, store.NewRule{RuleType: store.RuleTypeBinary, Identifier: writerSHA, Policy: store.PolicyAllowlistCompiler}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateRule(ctx, writerActor, ungrouped, store.RuleTypeBinary, writerSHA, withString(t, store.RuleChange{}, "Description", "compilers")); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := groupRule(t, st, store.UngroupedGroup); !ok || r.Description != "compilers" || r.Policy != store.PolicyAllowlistCompiler {
+		t.Errorf("the ungrouped rule after a description update %+v (found %v)", r, ok)
+	}
+	lastUpdate(t, st, 9, "ungrouped", "BINARY rule "+writerSHA+" ALLOWLIST_COMPILER, description changed")
+
+	// Removed since: not brought back.
+	if err := st.RemoveRule(ctx, writerActor, editors, store.RuleTypeBinary, writerSHA); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateRule(ctx, writerActor, editors, store.RuleTypeBinary, writerSHA, withString(t, store.RuleChange{}, "Description", "back")); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a description for a removed group rule: %v, want ErrNotFound", err)
+	}
+	if r, ok := groupRule(t, st, "editors"); ok {
+		t.Errorf("a removed group rule was written again: %+v", r)
+	}
+	if n := len(auditTrail(t, st)); n != 10 {
+		t.Errorf("%d audit entries, want 10 (the rule.remove the last)", n)
 	}
 }

@@ -2,8 +2,11 @@ package web_test
 
 // The documentation of rule editing and of the CLI commands shown only when editing is off (owner decision,
 // 2026-12-08; rule_edit_test.go and cli_hidden_when_editing_test.go):
-//   - docs/deploy.md's "## Editing" section lists editing a rule, as `rudolph rule update` does, and says that a
-//     description, or any change to a group rule, is made by removing the rule and adding it again;
+//   - docs/deploy.md's "## Editing" section lists editing a rule, as `rudolph rule update` does, and says that every
+//     rule edit (a description, a CEL expression, a group rule's fields included) is a single write recorded as one
+//     `rule.update` (owner decision, 2026-12-09); neither it nor README.md says any longer that an edit removes the
+//     rule and adds it again;
+//   - README.md says the same of rule edits;
 //   - README.md says the pages' copy-and-paste CLI commands appear only when editing is off;
 //   - the admin page of a read-only deployment no longer says the commands stay "either way".
 
@@ -76,14 +79,35 @@ func TestDocs_EditingListsRuleEditing(t *testing.T) {
 	if !lineWith("rudolph rule update", "policy", "message", "expir") {
 		t.Error("docs/deploy.md's Editing section has no item on editing a rule's policy, messages and (machine rules) expiry as `rudolph rule update` does")
 	}
-	if !sentenceWith(section, func(s string) bool {
-		l := strings.ToLower(s)
-		return strings.Contains(l, "description") && strings.Contains(l, "group rule") && strings.Contains(l, "remov") && strings.Contains(l, "add")
-	}) {
-		t.Error("docs/deploy.md's Editing section does not say a description or a group rule is changed by removing the rule and adding it again")
+	if !lineWith("description", "cel", "group rule", "rule.update") || !singleWriteRe.MatchString(strings.ToLower(section)) ||
+		!sentenceWith(section, func(s string) bool {
+			l := strings.ToLower(s)
+			return singleWriteRe.MatchString(l) && strings.Contains(l, "rule.update")
+		}) {
+		t.Error("docs/deploy.md's Editing section does not say that every rule edit, a description, a CEL expression and a group rule's included, is a single write recorded as one rule.update")
 	}
-	if !lineWith("description", "group rule", "rule.remove", "rule.add") {
-		t.Error("docs/deploy.md's Editing section does not say such a change is recorded as rule.remove then rule.add")
+	if removeAndAddRe.MatchString(section) {
+		t.Errorf("docs/deploy.md's Editing section still says an edit removes the rule and adds it again: %q", removeAndAddRe.FindString(section))
+	}
+}
+
+// singleWriteRe is how the docs say an edit is one write.
+var singleWriteRe = regexp.MustCompile(`\b(a single|one|single)( conditional)? write\b`)
+
+// removeAndAddRe is the old wording: an edit made by removing the rule and adding it again, or a failure leaving it
+// removed and not added again.
+var removeAndAddRe = regexp.MustCompile(`(?i)remov(e|es|ed|ing) (the|a) rule and add(s|ed|ing)? it again|removed and not added again|rule\.remove` + "`?" + ` then ` + "`?" + `rule\.add`)
+
+func TestDocs_ReadmeRuleEditIsOneWrite(t *testing.T) {
+	readme := readDoc(t, "README.md")
+	if !sentenceWith(readme, func(s string) bool {
+		l := strings.ToLower(s)
+		return singleWriteRe.MatchString(l) && strings.Contains(l, "rule.update")
+	}) {
+		t.Error("README.md does not say that a rule edit is a single write recorded as one rule.update")
+	}
+	if removeAndAddRe.MatchString(readme) {
+		t.Errorf("README.md still says a rule edit removes the rule and adds it again: %q", removeAndAddRe.FindString(readme))
 	}
 }
 

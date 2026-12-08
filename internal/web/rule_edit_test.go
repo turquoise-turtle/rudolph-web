@@ -18,21 +18,31 @@ package web_test
 // do, or similar) is the implementation's; these tests submit the form as the page renders it, changing only the
 // visible inputs named above.
 //
-// What a submission does:
+// What a submission does (owner decision, 2026-12-09: every edit is one write):
 //   - Nothing changed: nothing is written or recorded (303 back, or a page saying nothing changed).
-//   - A global or machine rule whose policy (to anything but CEL), messages or URL, or machine expiry changed, and
-//     nothing else: updated in place as `rudolph rule update` does, through Rudolph's pkg/model/globalrules and
-//     machinerules update functions. The other fields are kept (description, collection, a machine rule's expiry when
-//     expires is blank); a policy change clears a CEL expression. One audit entry, rule.update, with the CLI's summary:
-//     "<TYPE> rule <identifier> <new policy>" then, comma-separated, "policy was <old>", "rule options changed",
-//     "expires <RFC 3339 UTC|never>" for what changed.
-//   - A description change (any rule), any change to a group rule, a change to the CEL policy or of a CEL expression:
-//     Rudolph cannot update these, so the rule is removed and the new one added, in the one submission. The new rule
-//     carries every field the form did not change (messages, URL, CEL expression, description, a machine rule's
-//     expiry, and collection of allowed executions). The audit trail shows rule.remove then rule.add, both by the web
-//     actor (and, when collection is carried over by a separate write, a rule.update for it after them).
-//   - If the add fails after the remove, the page says the rule was removed and not added again, naming it, and says
-//     to add it again.
+//   - Anything else, of a global, machine or group rule (policy, CEL expression, the four message fields,
+//     description, a machine rule's expiry): the whole row is written again in one write, through Rudolph's
+//     one-write functions (pkg/model/globalrules.ReplaceGlobalRule, which also writes the rule to the rules feed;
+//     machinerules.ReplaceMachineRule; groups.PutRule, which bumps the group's RulesVersion), or, for a policy change
+//     alone, Rudolph's policy update as `rudolph rule update` does. Never a removal followed by an addition. (Rudolph's
+//     groups.PutRule writes a group rule without its collection flag and takes it out of the collection index, so a
+//     collecting group rule needs groups.SetCollectAllowedEvents after it to keep collecting; that is part of the same
+//     edit and is not audited separately.)
+//     Every field the form did not change is kept: policy, messages, URL, label, app name, description, CEL
+//     expression, a machine rule's expiry (when expires is blank), and collection of allowed executions. A policy
+//     change clears a CEL expression, as the CLI does. A group rule moved to a policy that cannot collect (anything
+//     but ALLOWLIST and ALLOWLIST_COMPILER; Rudolph's groups.IsAllow) stops collecting, since Rudolph refuses to
+//     flag it.
+//   - One audit entry, rule.update on the target, by the web actor, and nothing else (no rule.remove, no rule.add).
+//     Its summary is "<TYPE> rule <identifier> <new policy>" then, comma-separated, in this order, for what changed:
+//     "policy was <old>" (the CLI's), "CEL expression changed" (the rule has an expression and it differs; not
+//     written for an expression cleared by a policy change, as the CLI writes nothing for that), "rule options
+//     changed" (the CLI's, for the four message fields), "description changed", "expires <RFC 3339 UTC|never>" (the
+//     CLI's) and "collect allowed events false" (the CLI's, for a group rule whose collection ended with its policy).
+//     Rudolph's CLI has no wording for a description or a CEL expression, since `rudolph rule update` changes
+//     neither; these two are this view's, in the CLI's style.
+//   - The write fails: the rule is as it was, nothing is recorded, and the page says the rule was not changed,
+//     without the raw AWS error.
 //   - Refused before anything is written: 400 for what the add form refuses (policies that cannot be added, CEL
 //     without an expression or with one Santa would not compile, an expression with another policy, a description
 //     over 1,024 bytes, expiries outside 1h to 90d or on a rule that is not a machine rule, unknown target or type);
@@ -275,28 +285,6 @@ func trail(t *testing.T, s *fake.Store) []store.AuditEntry {
 	return e
 }
 
-// wantRemoveThenAdd checks the trail is rule.remove then rule.add on target, both by the web actor, followed by at
-// most a rule.update that only turns collection on (when collection is carried over by a separate write).
-func wantRemoveThenAdd(t *testing.T, s *fake.Store, target string, collectCarried bool) {
-	t.Helper()
-	e := trail(t, s)
-	if len(e) < 2 || e[0].Action != "rule.remove" || e[1].Action != "rule.add" {
-		t.Fatalf("audit trail %+v; want rule.remove then rule.add", e)
-	}
-	for _, x := range e[:2] {
-		if x.Actor != webActor || x.Target != target {
-			t.Errorf("audit entry %+v; want actor %q and target %q", x, webActor, target)
-		}
-	}
-	switch rest := e[2:]; {
-	case len(rest) == 0:
-	case len(rest) == 1 && collectCarried && rest[0].Action == "rule.update" && rest[0].Target == target &&
-		strings.HasSuffix(rest[0].Summary, "collect allowed events true"):
-	default:
-		t.Errorf("audit entries after the remove and add: %+v", rest)
-	}
-}
-
 // wantUpdate checks the trail is exactly one rule.update on target by the web actor with the summary.
 func wantUpdate(t *testing.T, s *fake.Store, target, summary string) {
 	t.Helper()
@@ -392,7 +380,7 @@ func TestRuleEdit_FormShowsTheRuleAsStored(t *testing.T) {
 		t.Errorf("CEL rule: policy %q and expression %q, want CEL and %q", f.fields.Get("policy"), f.fields.Get("cel_expr"), celExample)
 	}
 	if !strings.Contains(f.body, `value="CEL"`) {
-		t.Error("the policy choices do not include CEL; a rule can be changed to CEL (by removing and adding it)")
+		t.Error("the policy choices do not include CEL; a rule can be changed to CEL")
 	}
 	for _, p := range []string{"REMOVE", "ALLOWLIST_TRANSITIVE"} {
 		if strings.Contains(f.body, `value="`+p+`"`) {
@@ -519,9 +507,9 @@ func TestRuleEdit_ExpiredMachineRuleRefused(t *testing.T) {
 	}
 }
 
-// ---- remove then add, where Rudolph cannot update ----
+// ---- one write for what `rudolph rule update` cannot change ----
 
-func TestRuleEdit_DescriptionByRemoveAndAdd(t *testing.T) {
+func TestRuleEdit_DescriptionInOneWrite(t *testing.T) {
 	s := ruleEditStore()
 	a := newEditApp(t, s, true)
 	rec := renderEditForm(t, a, "/rules", reGlobalAllow).submit(t, a, map[string]string{"description": "lab tool, approved 2026"})
@@ -529,37 +517,64 @@ func TestRuleEdit_DescriptionByRemoveAndAdd(t *testing.T) {
 	r := mustRule(t, s, store.TargetGlobal, reGlobalAllow)
 	if r.Description != "lab tool, approved 2026" || r.Policy != store.PolicyAllowlist || r.CustomMessage != "Approved" ||
 		r.CustomURL != "https://help.example.com/approved" || !r.CollectAllowedEvents || r.State != store.RuleStateInForce {
-		t.Errorf("rule %+v; want the new description with every other field (policy, message, URL, collection) carried over", r)
+		t.Errorf("rule %+v; want the new description with every other field (policy, message, URL, collection) kept", r)
 	}
-	wantRemoveThenAdd(t, s, "global", true)
+	wantUpdate(t, s, "global", "BINARY rule "+reGlobalAllow+" ALLOWLIST, description changed")
 }
 
-func TestRuleEdit_ToCELByRemoveAndAdd(t *testing.T) {
+func TestRuleEdit_ToCELInOneWrite(t *testing.T) {
 	s := ruleEditStore()
 	a := newEditApp(t, s, true)
 	rec := renderEditForm(t, a, "/rules", reGlobalAllow).submit(t, a, map[string]string{"policy": "CEL", "cel_expr": celExample})
 	see303To(t, rec, "/rules")
 	r := mustRule(t, s, store.TargetGlobal, reGlobalAllow)
 	if r.Policy != store.PolicyCEL || r.CELExpr != celExample || r.CustomMessage != "Approved" || r.CustomURL != "https://help.example.com/approved" ||
-		r.Description != "lab tool" || !r.CollectAllowedEvents {
-		t.Errorf("rule %+v; want CEL with the expression and every other field carried over", r)
+		r.Description != "lab tool" || !r.CollectAllowedEvents || r.State != store.RuleStateInForce {
+		t.Errorf("rule %+v; want CEL with the expression and every other field kept, collection included", r)
 	}
-	wantRemoveThenAdd(t, s, "global", true)
+	wantUpdate(t, s, "global", "BINARY rule "+reGlobalAllow+" CEL, policy was ALLOWLIST, CEL expression changed")
 }
 
-func TestRuleEdit_CELExpressionByRemoveAndAdd(t *testing.T) {
+func TestRuleEdit_CELExpressionInOneWrite(t *testing.T) {
 	s := ruleEditStore()
 	a := newEditApp(t, s, true)
 	rec := renderEditForm(t, a, "/rules", reGlobalCEL).submit(t, a, map[string]string{"cel_expr": celOther})
 	see303To(t, rec, "/rules")
 	r := mustRule(t, s, store.TargetGlobal, reGlobalCEL)
-	if r.Policy != store.PolicyCEL || r.CELExpr != celOther || r.CustomMessage != "Careful" || r.Description != "cel tool" {
-		t.Errorf("rule %+v; want the new expression with the rest carried over", r)
+	if r.Policy != store.PolicyCEL || r.CELExpr != celOther || r.CustomMessage != "Careful" || r.Description != "cel tool" || r.CollectAllowedEvents {
+		t.Errorf("rule %+v; want the new expression with the rest kept (and still not collecting)", r)
 	}
-	wantRemoveThenAdd(t, s, "global", false)
+	wantUpdate(t, s, "global", "BINARY rule "+reGlobalCEL+" CEL, CEL expression changed")
 }
 
-func TestRuleEdit_MachineDescriptionByRemoveAndAdd(t *testing.T) {
+// Everything at once, to pin the order of the summary's parts.
+func TestRuleEdit_SummaryNamesEveryChangeInOrder(t *testing.T) {
+	s := ruleEditStore()
+	a := newEditApp(t, s, true)
+	rec := renderEditForm(t, a, "/rules", reGlobalAllow).submit(t, a, map[string]string{
+		"policy": "CEL", "cel_expr": celExample, "custom_message": "Check the arguments", "description": "lab tool, CEL"})
+	see303To(t, rec, "/rules")
+	r := mustRule(t, s, store.TargetGlobal, reGlobalAllow)
+	if r.Policy != store.PolicyCEL || r.CELExpr != celExample || r.CustomMessage != "Check the arguments" || r.Description != "lab tool, CEL" ||
+		r.CustomURL != "https://help.example.com/approved" || !r.CollectAllowedEvents {
+		t.Errorf("rule %+v", r)
+	}
+	wantUpdate(t, s, "global", "BINARY rule "+reGlobalAllow+" CEL, policy was ALLOWLIST, CEL expression changed, rule options changed, description changed")
+
+	s = ruleEditStore()
+	a = newEditApp(t, s, true)
+	rec = renderEditForm(t, a, machinePage, reMachine).submit(t, a, map[string]string{
+		"policy": "BLOCKLIST", "custom_message": "Blocked here", "description": "longer", "expires": "3d"})
+	see303To(t, rec, machinePage)
+	if r := mustRule(t, s, store.TargetMachine, reMachine); r.Policy != store.PolicyBlocklist || r.CustomMessage != "Blocked here" ||
+		r.Description != "longer" || !r.ExpiresAt.Equal(fixedNow.Add(72*time.Hour)) || !r.CollectAllowedEvents {
+		t.Errorf("rule %+v", r)
+	}
+	wantUpdate(t, s, "machine:"+editMachine,
+		"BINARY rule "+reMachine+" BLOCKLIST, policy was ALLOWLIST, rule options changed, description changed, expires 2026-09-20T12:00:00Z")
+}
+
+func TestRuleEdit_MachineDescriptionAndCELInOneWrite(t *testing.T) {
 	s := ruleEditStore()
 	a := newEditApp(t, s, true)
 	rec := renderEditForm(t, a, machinePage, reMachine).submit(t, a, map[string]string{"description": "for the lab week"})
@@ -567,75 +582,137 @@ func TestRuleEdit_MachineDescriptionByRemoveAndAdd(t *testing.T) {
 	r := mustRule(t, s, store.TargetMachine, reMachine)
 	if r.Description != "for the lab week" || r.Policy != store.PolicyAllowlist || r.CustomMessage != "Machine msg" ||
 		!r.ExpiresAt.Equal(reMachineExpiry) || !r.CollectAllowedEvents || r.State != store.RuleStateInForce {
-		t.Errorf("rule %+v; want the new description with policy, message, expiry (%s) and collection carried over", r, reMachineExpiry)
+		t.Errorf("rule %+v; want the new description with policy, message, expiry (%s) and collection kept, in force", r, reMachineExpiry)
 	}
-	wantRemoveThenAdd(t, s, "machine:"+editMachine, true)
+	wantUpdate(t, s, "machine:"+editMachine, "BINARY rule "+reMachine+" ALLOWLIST, description changed")
 
-	// A description and an expiry together: the new rule has the new expiry.
+	// A description and an expiry together.
 	s = ruleEditStore()
 	a = newEditApp(t, s, true)
 	rec = renderEditForm(t, a, machinePage, reMachine).submit(t, a, map[string]string{"description": "longer", "expires": "3d"})
 	see303To(t, rec, machinePage)
-	if r := mustRule(t, s, store.TargetMachine, reMachine); r.Description != "longer" || !r.ExpiresAt.Equal(fixedNow.Add(72*time.Hour)) {
+	if r := mustRule(t, s, store.TargetMachine, reMachine); r.Description != "longer" || !r.ExpiresAt.Equal(fixedNow.Add(72*time.Hour)) || !r.CollectAllowedEvents {
 		t.Errorf("rule %+v; want the new description and an expiry 3 days from now", r)
 	}
-	wantRemoveThenAdd(t, s, "machine:"+editMachine, true)
+	wantUpdate(t, s, "machine:"+editMachine, "BINARY rule "+reMachine+" ALLOWLIST, description changed, expires 2026-09-20T12:00:00Z")
+
+	// To CEL, expires left blank: the expiry is kept.
+	s = ruleEditStore()
+	a = newEditApp(t, s, true)
+	rec = renderEditForm(t, a, machinePage, reMachine).submit(t, a, map[string]string{"policy": "CEL", "cel_expr": celExample, "expires": ""})
+	see303To(t, rec, machinePage)
+	if r := mustRule(t, s, store.TargetMachine, reMachine); r.Policy != store.PolicyCEL || r.CELExpr != celExample || !r.ExpiresAt.Equal(reMachineExpiry) ||
+		r.CustomMessage != "Machine msg" || r.Description != "one Mac" || !r.CollectAllowedEvents || r.State != store.RuleStateInForce {
+		t.Errorf("rule %+v; want CEL with the expiry, message, description and collection kept", r)
+	}
+	wantUpdate(t, s, "machine:"+editMachine, "BINARY rule "+reMachine+" CEL, policy was ALLOWLIST, CEL expression changed")
 }
 
-func TestRuleEdit_GroupRuleByRemoveAndAdd(t *testing.T) {
+func TestRuleEdit_GroupRuleInOneWrite(t *testing.T) {
+	// A message: collection of an allowing group rule is kept.
 	s := ruleEditStore()
 	a := newEditApp(t, s, true)
 	rec := renderEditForm(t, a, groupPage, reGroupTeam).submit(t, a, map[string]string{"custom_message": "Team approved"})
 	see303To(t, rec, groupPage)
 	r := mustRule(t, s, store.TargetGroup, reGroupTeam)
 	if r.CustomMessage != "Team approved" || r.Policy != store.PolicyAllowlist || r.Description != "team tool" || !r.CollectAllowedEvents {
-		t.Errorf("rule %+v; want the new message with policy, description and collection carried over", r)
+		t.Errorf("rule %+v; want the new message with policy, description and collection kept", r)
 	}
-	wantRemoveThenAdd(t, s, "group:eng", true)
+	wantUpdate(t, s, "group:eng", "TEAMID rule "+reGroupTeam+" ALLOWLIST, rule options changed")
 
+	// A description, and ALLOWLIST_COMPILER, which can still collect.
+	s = ruleEditStore()
+	a = newEditApp(t, s, true)
+	rec = renderEditForm(t, a, groupPage, reGroupTeam).submit(t, a, map[string]string{"policy": "ALLOWLIST_COMPILER", "description": "team compilers"})
+	see303To(t, rec, groupPage)
+	if r := mustRule(t, s, store.TargetGroup, reGroupTeam); r.Policy != store.PolicyAllowlistCompiler || r.Description != "team compilers" ||
+		r.CustomMessage != "Team msg" || !r.CollectAllowedEvents {
+		t.Errorf("rule %+v; want ALLOWLIST_COMPILER, the new description, the message and collection kept", r)
+	}
+	wantUpdate(t, s, "group:eng", "TEAMID rule "+reGroupTeam+" ALLOWLIST_COMPILER, policy was ALLOWLIST, description changed")
+
+	// To a policy that cannot collect: Rudolph flags only allowing group rules, so collection ends, and the summary
+	// says so in the CLI's words.
 	s = ruleEditStore()
 	a = newEditApp(t, s, true)
 	rec = renderEditForm(t, a, groupPage, reGroupTeam).submit(t, a, map[string]string{"policy": "BLOCKLIST", "description": "now blocked"})
 	see303To(t, rec, groupPage)
-	if r := mustRule(t, s, store.TargetGroup, reGroupTeam); r.Policy != store.PolicyBlocklist || r.Description != "now blocked" || r.CustomMessage != "Team msg" {
-		t.Errorf("rule %+v; want BLOCKLIST, the new description and the message carried over", r)
+	if r := mustRule(t, s, store.TargetGroup, reGroupTeam); r.Policy != store.PolicyBlocklist || r.Description != "now blocked" ||
+		r.CustomMessage != "Team msg" || r.CollectAllowedEvents {
+		t.Errorf("rule %+v; want BLOCKLIST, the new description, the message kept, and not collecting", r)
 	}
-	e := trail(t, s)
-	if len(e) < 2 || e[0].Action != "rule.remove" || e[1].Action != "rule.add" || e[0].Actor != webActor || e[1].Actor != webActor {
-		t.Errorf("audit trail %+v; want rule.remove then rule.add by the web actor", e)
+	wantUpdate(t, s, "group:eng", "TEAMID rule "+reGroupTeam+" BLOCKLIST, policy was ALLOWLIST, description changed, collect allowed events false")
+
+	// To CEL.
+	s = ruleEditStore()
+	a = newEditApp(t, s, true)
+	rec = renderEditForm(t, a, groupPage, reGroupTeam).submit(t, a, map[string]string{"policy": "CEL", "cel_expr": celExample})
+	see303To(t, rec, groupPage)
+	if r := mustRule(t, s, store.TargetGroup, reGroupTeam); r.Policy != store.PolicyCEL || r.CELExpr != celExample || r.Description != "team tool" ||
+		r.CustomMessage != "Team msg" || r.CollectAllowedEvents {
+		t.Errorf("rule %+v; want CEL with the expression, the rest kept, and not collecting", r)
 	}
+	wantUpdate(t, s, "group:eng", "TEAMID rule "+reGroupTeam+" CEL, policy was ALLOWLIST, CEL expression changed, collect allowed events false")
 }
 
-// addFails is a writer whose every add fails, so a remove-then-add stops after the remove.
-type addFails struct{ *fake.Store }
+// writeFails is a writer whose every rule write is refused by DynamoDB, so an edit's one write fails and nothing is
+// written. Reads, GetRule among them, go to the fake store.
+type writeFails struct{ *fake.Store }
 
-func (addFails) AddRule(context.Context, store.Actor, store.RuleTarget, store.NewRule) error {
-	return errors.New("operation error DynamoDB: PutItem, request timed out")
+var errDynamoRefused = errors.New("dynamo: updating the rule: operation error DynamoDB: TransactWriteItems, https response error StatusCode: 400, " +
+	"RequestID: REQ0000, ProvisionedThroughputExceededException: The level of configured provisioned throughput for the table was exceeded")
+
+func (writeFails) AddRule(context.Context, store.Actor, store.RuleTarget, store.NewRule) error {
+	return errDynamoRefused
 }
 
-func TestRuleEdit_AddFailsAfterRemove(t *testing.T) {
-	s := ruleEditStore()
-	a := newFleetApp(t, s, addFails{s}, nil)
-	rec := renderEditForm(t, a, "/rules", reGlobalAllow).submit(t, a, map[string]string{"description": "changed"})
-	if rec.Code < 400 {
-		t.Fatalf("status %d; a failed add must not look like success", rec.Code)
-	}
-	text := visibleText(rec.Body.String())
-	if !strings.Contains(text, reGlobalAllow) {
-		t.Errorf("the page does not name the rule: %q", text)
-	}
-	if !regexp.MustCompile(`(?i)\bremoved\b`).MatchString(text) || !regexp.MustCompile(`(?i)\bnot\b[^.]*\b(re-?added|added (it )?again|added back)`).MatchString(text) {
-		t.Errorf("the page does not say the rule was removed and not added again: %q", text)
-	}
-	if !regexp.MustCompile(`(?i)add (it|the rule|a rule)( [a-z]+)? again`).MatchString(text) {
-		t.Errorf("the page does not say what to do (add the rule again): %q", text)
-	}
-	mustNotContain(t, rec.Body.String(), "operation error", "PutItem")
-	if _, ok := ruleIn(t, s, store.TargetGlobal, reGlobalAllow); ok {
-		t.Error("the rule is still there; the remove was expected to have happened")
-	}
-	if e := trail(t, s); len(e) != 1 || e[0].Action != "rule.remove" {
-		t.Errorf("audit trail %+v; want the rule.remove alone", e)
+func (writeFails) RemoveRule(context.Context, store.Actor, store.RuleTarget, store.RuleType, string) error {
+	return errDynamoRefused
+}
+
+func (writeFails) UpdateRule(context.Context, store.Actor, store.RuleTarget, store.RuleType, string, store.RuleChange) error {
+	return errDynamoRefused
+}
+
+func (writeFails) SetRuleCollection(context.Context, store.Actor, store.RuleTarget, store.RuleType, string, bool) error {
+	return errDynamoRefused
+}
+
+func (writeFails) MoveMachineRules(context.Context, store.Actor, string, string, bool) (int, error) {
+	return 0, errDynamoRefused
+}
+
+func TestRuleEdit_WriteFailsLeavesTheRuleUnchanged(t *testing.T) {
+	for name, c := range map[string]struct {
+		page, id string
+		kind     store.TargetKind
+		change   map[string]string
+	}{
+		"global description": {"/rules", reGlobalAllow, store.TargetGlobal, map[string]string{"description": "changed"}},
+		"global policy":      {"/rules", reGlobalAllow, store.TargetGlobal, map[string]string{"policy": "BLOCKLIST"}},
+		"global to CEL":      {"/rules", reGlobalAllow, store.TargetGlobal, map[string]string{"policy": "CEL", "cel_expr": celExample}},
+		"machine expiry":     {machinePage, reMachine, store.TargetMachine, map[string]string{"description": "changed", "expires": "3d"}},
+		"group message":      {groupPage, reGroupTeam, store.TargetGroup, map[string]string{"custom_message": "changed"}},
+	} {
+		s := ruleEditStore()
+		a := newFleetApp(t, s, writeFails{s}, nil)
+		before := mustRule(t, s, c.kind, c.id)
+		rec := renderEditForm(t, a, c.page, c.id).submit(t, a, c.change)
+		if rec.Code < 500 {
+			t.Errorf("%s: status %d; a failed write must not look like success or like a refusal of the input", name, rec.Code)
+		}
+		text := visibleText(rec.Body.String())
+		if !regexp.MustCompile(`(?i)\bnot (been )?(changed|saved|updated)\b|\bunchanged\b|nothing was (changed|saved|written)|could not (be )?(saved|changed|updated|save|change|update)\b`).MatchString(text) {
+			t.Errorf("%s: the page does not say the change was not saved: %q", name, text)
+		}
+		if !strings.Contains(text, c.id) {
+			t.Errorf("%s: the page does not name the rule %s: %q", name, c.id, text)
+		}
+		if regexp.MustCompile(`(?i)\bremoved\b|add (it|the rule) again`).MatchString(text) {
+			t.Errorf("%s: the page talks of a removal or of adding the rule again; the edit is one write: %q", name, text)
+		}
+		mustNotContain(t, rec.Body.String(), "operation error", "TransactWriteItems", "StatusCode", "ProvisionedThroughput")
+		wantNothingWritten(t, s, name, c.kind, before)
 	}
 }
 
@@ -744,7 +821,7 @@ func TestRuleEdit_StaleFormRefused(t *testing.T) {
 			r.CustomMessage = "Changed with the CLI"
 			s.AddGlobalRule(r)
 		}, false, ""},
-		// Remove then add: the policy was changed since; the description change must not bring the old policy back.
+		// The policy was changed since; the description change must not bring the old policy back.
 		"policy changed, description saved": {map[string]string{"description": "new"}, func(s *fake.Store) {
 			r := mustRuleNoT(s, reGlobalAllow)
 			r.Policy = store.PolicyBlocklist
@@ -893,14 +970,14 @@ func TestRuleEdit_EventDetailAndAppNameShownAndUpdatedInPlace(t *testing.T) {
 	}
 }
 
-func TestRuleEdit_RemoveAndAddCarriesEventDetailAndAppName(t *testing.T) {
+func TestRuleEdit_DescriptionKeepsEventDetailAndAppName(t *testing.T) {
 	s := detailedRuleStore(t)
 	a := newEditApp(t, s, true)
 	see303To(t, renderEditForm(t, a, "/rules", reGlobalAllow).submit(t, a, map[string]string{"description": "renamed"}), "/rules")
 	r := mustRule(t, s, store.TargetGlobal, reGlobalAllow)
 	if r.Description != "renamed" || ruleField(t, r, "EventDetailButtonLabel") != "Ask IT" || ruleField(t, r, "NotificationAppName") != "Lab Tool" ||
-		r.CustomURL != "https://help.example.com/approved" {
-		t.Errorf("rule %+v; want the new description with the URL, label and app name carried over", r)
+		r.CustomURL != "https://help.example.com/approved" || r.CustomMessage != "Approved" || !r.CollectAllowedEvents {
+		t.Errorf("rule %+v; want the new description with the message, URL, label, app name and collection kept", r)
 	}
-	wantRemoveThenAdd(t, s, "global", true)
+	wantUpdate(t, s, "global", "BINARY rule "+reGlobalAllow+" ALLOWLIST, description changed")
 }
