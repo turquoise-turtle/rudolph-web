@@ -281,17 +281,12 @@ func manyLines(v string) string {
 	return strings.TrimSpace(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(v))
 }
 
-// editRule changes an existing rule from its row's form (owner decision,
-// 2026-12-08). What rudolph rule update can change of a global or machine
-// rule (the policy, except to CEL; the four message fields; a machine rule's
-// expiry) is updated in place through the store's UpdateRule. Rudolph cannot
-// update the rest (a description, a CEL policy or expression, anything of a
-// group rule), so for those the rule is removed and added again with every
-// field the form did not change carried over, collection included.
-//
-// The remove and the add are two writes, each audited as the CLI would. If
-// the add fails the rule is gone, and the page says so and what to do, so
-// everything that could refuse the new rule is checked before the remove.
+// editRule changes an existing rule from its row's form. Every edit is one
+// write through the store's UpdateRule, recorded as one rule.update (owner
+// decision, 2026-12-09), whatever changed: the policy, a CEL expression, the
+// messages, the description or a machine rule's expiry, of a global, machine
+// or group rule. The rule is never removed and added again, so no Mac is
+// without it in between and a failed write leaves it as it was.
 func (s *server) editRule(w http.ResponseWriter, r *http.Request) {
 	if !s.parseForm(w, r) {
 		return
@@ -362,58 +357,52 @@ func (s *server) editRule(w http.ResponseWriter, r *http.Request) {
 		return strings.TrimSpace(posted), true
 	}
 	var change store.RuleChange
-	next := store.NewRule{RuleType: ruleType, Identifier: identifier, Policy: policy, ExpiresAt: cur.ExpiresAt}
-	inPlace := false
+	differs := false
 	if policy != cur.Policy {
-		change.Policy, inPlace = &policy, true
+		change.Policy, differs = &policy, true
 	}
 	for _, m := range []struct {
 		name   string
 		stored string
-		next   *string
 		change **string
 	}{
-		{"custom_message", cur.CustomMessage, &next.CustomMessage, &change.CustomMessage},
-		{"custom_url", cur.CustomURL, &next.CustomURL, &change.CustomURL},
-		{"event_detail_button_label", cur.EventDetailButtonLabel, &next.EventDetailButtonLabel, &change.EventDetailButtonLabel},
-		{"notification_app_name", cur.NotificationAppName, &next.NotificationAppName, &change.NotificationAppName},
+		{"custom_message", cur.CustomMessage, &change.CustomMessage},
+		{"custom_url", cur.CustomURL, &change.CustomURL},
+		{"event_detail_button_label", cur.EventDetailButtonLabel, &change.EventDetailButtonLabel},
+		{"notification_app_name", cur.NotificationAppName, &change.NotificationAppName},
+		{"description", cur.Description, &change.Description},
 	} {
-		v, differs := changed(f.Get(m.name), m.stored)
-		*m.next = v
-		if differs {
-			*m.change, inPlace = &v, true
+		if v, ok := changed(f.Get(m.name), m.stored); ok {
+			*m.change, differs = &v, true
 		}
 	}
-	if newExpiry != nil && !newExpiry.Equal(cur.ExpiresAt) {
-		change.ExpiresAt, next.ExpiresAt, inPlace = newExpiry, *newExpiry, true
-	}
-	description, descriptionChanged := changed(f.Get("description"), cur.Description)
-	next.Description = description
-	if descriptionChanged && len(description) > maxDescriptionBytes {
+	if d := change.Description; d != nil && len(*d) > maxDescriptionBytes {
 		s.renderError(w, r, http.StatusBadRequest, "Not saved: the description is longer than "+strconv.Itoa(maxDescriptionBytes)+" bytes.")
 		return
 	}
-	celPosted := strings.TrimSpace(f.Get("cel_expr"))
-	celChanged := manyLines(celPosted) != manyLines(cur.CELExpr)
-	// Rudolph can only update a rule away from CEL, clearing its expression; a rule becomes a CEL rule, or gets
-	// another expression, by being added again.
-	toCEL := false
+	if newExpiry != nil && !newExpiry.Equal(cur.ExpiresAt) {
+		change.ExpiresAt, differs = newExpiry, true
+	}
+	celPosted := manyLines(f.Get("cel_expr"))
+	celChanged := celPosted != manyLines(cur.CELExpr)
 	switch {
 	case policy == store.PolicyCEL:
-		next.CELExpr = cur.CELExpr
+		expr := cur.CELExpr
 		if celChanged {
-			next.CELExpr = celPosted
+			expr = celPosted
 		}
-		toCEL = celChanged || policy != cur.Policy
-		if next.CELExpr == "" {
+		if expr == "" {
 			s.renderError(w, r, http.StatusBadRequest, "Not saved: a CEL rule needs an expression in the CEL expression box.")
 			return
 		}
-		if toCEL {
-			if err := santacel.Check(next.CELExpr); err != nil {
+		// A policy change clears the stored expression, so a rule that becomes a CEL rule is sent the one in the box
+		// even when the box was not touched.
+		if celChanged || policy != cur.Policy {
+			if err := santacel.Check(expr); err != nil {
 				s.renderError(w, r, http.StatusBadRequest, "Not saved: Santa would not accept this CEL expression: "+err.Error())
 				return
 			}
+			change.CELExpr, differs = &expr, true
 		}
 	case celChanged && celPosted != "":
 		// Left as drawn, the expression of a rule changed away from CEL is dropped with the policy, as rudolph rule
@@ -421,73 +410,34 @@ func (s *server) editRule(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, http.StatusBadRequest, "Not saved: a CEL expression goes only with the CEL policy; choose CEL, or leave the CEL expression box as it was for a "+string(policy)+" rule.")
 		return
 	}
-
-	readd := descriptionChanged || toCEL || (target.Kind == store.TargetGroup && inPlace)
-	switch {
-	case readd:
-	case !inPlace:
+	if !differs {
 		// Nothing differs from the stored rule, so nothing is written or recorded.
 		http.Redirect(w, r, back, http.StatusSeeOther)
 		return
-	default:
-		err := s.writer.UpdateRule(r.Context(), actor, target, ruleType, identifier, change)
-		// A second click, or the same change made with the CLI meanwhile, leaves the rule as asked.
-		if err != nil && !errors.Is(err, store.ErrNothingToChange) {
-			s.writeError(w, r, err, gone)
-			return
-		}
-		http.Redirect(w, r, back, http.StatusSeeOther)
-		return
 	}
 
-	// Once the rule is removed, a refusal of the new one would leave the Mac without either, so the store's own
-	// checks of the new rule run first.
-	if _, err := rudolphrules.CheckAdd(actor, target, next); err != nil {
-		s.writeError(w, r, err, gone)
-		return
-	}
-	err = s.writer.RemoveRule(r.Context(), actor, target, ruleType, identifier)
-	// A removal that could not be audited was still made, so the add must follow it.
-	notAudited := errors.Is(err, store.ErrNotAudited)
-	if err != nil && !notAudited {
-		s.writeError(w, r, err, gone)
-		return
-	}
-	err = s.writer.AddRule(r.Context(), actor, target, next)
+	err = s.writer.UpdateRule(r.Context(), actor, target, ruleType, identifier, change)
 	switch {
-	case err == nil:
-	case errors.Is(err, store.ErrNotAudited):
-		notAudited = true
+	case err == nil, errors.Is(err, store.ErrNothingToChange):
+		// A second click, or the same change made with the CLI meanwhile, leaves the rule as asked.
+		http.Redirect(w, r, back, http.StatusSeeOther)
+	case errors.Is(err, store.ErrCollectionNotKept):
+		s.log.Error("rule changed but no longer collecting", "path", r.URL.Path, "target", target.AuditTarget(), "type", ruleType, "identifier", identifier, "err", err)
+		msg := fmt.Sprintf("The %s rule %s was changed, but collecting its allowed executions could not be switched back on, so they are not being stored. Reload the page you came from and turn collection on again from the rule's Change fold.", ruleType, identifier)
+		if errors.Is(err, store.ErrNotAudited) {
+			msg += " The change could not be recorded in the audit trail either. Tell whoever looks after Rudolph."
+		} else {
+			msg += " The audit trail records the change as having ended collection."
+		}
+		s.renderError(w, r, http.StatusInternalServerError, msg)
+	case errors.Is(err, store.ErrNotAudited), errors.Is(err, store.ErrInvalidArgument), errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrUnavailable):
+		s.writeError(w, r, err, gone)
 	default:
-		s.log.Error("rule removed but not added again", "path", r.URL.Path, "target", target.AuditTarget(), "type", ruleType, "identifier", identifier, "err", err)
-		// The store's refusals are Rudolph's validation, fit to show; anything else may be an AWS error and is not.
-		status, why := http.StatusInternalServerError, ""
-		if errors.Is(err, store.ErrInvalidArgument) {
-			status = http.StatusBadRequest
-			why = " Rudolph refused the new rule: " + strings.TrimPrefix(err.Error(), store.ErrInvalidArgument.Error()+": ") + "."
-		}
-		s.renderError(w, r, status, fmt.Sprintf("The %s rule %s was removed and was not added again, because saving the new rule failed, so it is no longer in force.%s Add the rule again with the add-rule form on the page you came from, with the %s policy and the values you entered. The audit trail shows the removal.", ruleType, identifier, why, policy))
-		return
+		s.log.Error("rule edit not saved", "path", r.URL.Path, "target", target.AuditTarget(), "type", ruleType, "identifier", identifier, "err", err)
+		// "Could not be saved", not "was not saved": a write that timed out may still have been made. The AWS error
+		// stays in the log.
+		s.renderError(w, r, http.StatusInternalServerError, fmt.Sprintf("The change to the %s rule %s could not be saved, and nothing was recorded in the audit trail. The rule should be as it was: an edit is a single write, so it is never half made. Reload the page you came from to check the rule before trying again.", ruleType, identifier))
 	}
-	// Adding a rule starts it without collection, so a rule that was collecting is switched on again. A group rule
-	// that no longer allows cannot collect.
-	if cur.CollectAllowedEvents && (target.Kind != store.TargetGroup || rudolphrules.GroupRuleCollectable(policy)) {
-		err := s.writer.SetRuleCollection(r.Context(), actor, target, ruleType, identifier, true)
-		switch {
-		case err == nil, errors.Is(err, store.ErrNothingToChange):
-		case errors.Is(err, store.ErrNotAudited):
-			notAudited = true
-		default:
-			s.log.Error("rule changed but its collection not carried over", "path", r.URL.Path, "target", target.AuditTarget(), "err", err)
-			s.renderError(w, r, http.StatusInternalServerError, "The rule was changed, but collecting its allowed executions could not be turned on again. Turn it on from the rule's Change fold.")
-			return
-		}
-	}
-	if notAudited {
-		s.writeError(w, r, store.ErrNotAudited, "")
-		return
-	}
-	http.Redirect(w, r, back, http.StatusSeeOther)
 }
 
 // prefillChoice is one identifier the pre-filled add-rule page may offer: the

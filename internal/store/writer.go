@@ -72,6 +72,12 @@ const (
 	auditTargetUngroupedGroup = "ungrouped"
 )
 
+// ErrCollectionNotKept is UpdateRule's error when a group rule was changed
+// but collection of its allowed executions, which Rudolph's write of a group
+// rule switches off, could not be switched back on. The change stands and is
+// recorded as having ended collection.
+var ErrCollectionNotKept = errors.New("store: the rule was changed but collecting its allowed executions could not be switched back on")
+
 // ErrNothingToChange is the refusal of a change that is already in place or
 // asks for nothing: UpdateGroup when the group already has the description and
 // reported membership asked for, SetRuleCollection when the rule is already
@@ -152,8 +158,7 @@ func MachineAuditTarget(machineID string) string {
 
 // NewRule is a rule to add. ExpiresAt is for machine rules only; zero means
 // the rule never expires. CELExpr is the expression of a CEL rule, and only
-// of one. The four message fields are Rudolph's (rules.SantaRule), so a rule
-// removed and added again keeps them.
+// of one. The four message fields are Rudolph's (rules.SantaRule).
 type NewRule struct {
 	RuleType               RuleType
 	Identifier             string
@@ -167,17 +172,19 @@ type NewRule struct {
 	ExpiresAt              time.Time
 }
 
-// RuleChange is a change to an existing global or machine rule, as rudolph
-// rule update makes it. A nil field is kept; a message field pointing at ""
-// is cleared. Policy is never CEL or REMOVE: a rule becomes a CEL rule by
-// being added again with its expression. ExpiresAt is for machine rules only,
-// and the zero time makes the rule permanent.
+// RuleChange is a change to an existing rule. A nil field is kept; a message
+// field or description pointing at "" is cleared. Policy is never REMOVE, and
+// is CEL only for a rule that has, or gets with CELExpr, an expression.
+// CELExpr is for a rule whose policy is, or becomes, CEL. ExpiresAt is for
+// machine rules only, and the zero time makes the rule permanent.
 type RuleChange struct {
 	Policy                 *Policy
 	CustomMessage          *string
 	CustomURL              *string
 	EventDetailButtonLabel *string
 	NotificationAppName    *string
+	CELExpr                *string
+	Description            *string
 	ExpiresAt              *time.Time
 }
 
@@ -219,15 +226,21 @@ type Writer interface {
 	// it saves. ErrNotFound when there is no such rule, or Rudolph has
 	// nothing for the machine.
 	GetRule(ctx context.Context, target RuleTarget, ruleType RuleType, identifier string) (Rule, error)
-	// UpdateRule changes an existing global or machine rule in place, as
-	// rudolph rule update does, and records one rule.update with the CLI's
-	// summary. A policy change clears a CEL expression; everything the change
-	// does not name is kept, collection of allowed executions included.
+	// UpdateRule changes an existing global, machine or group rule in one
+	// write and records one rule.update: the CLI's summary for what rudolph
+	// rule update can change, plus "CEL expression changed" and "description
+	// changed". A policy change clears a CEL expression; everything the change
+	// does not name is kept, collection of allowed executions included,
+	// except on a group rule moved to a policy that cannot collect (anything
+	// but ALLOWLIST and ALLOWLIST_COMPILER), whose summary then ends "collect
+	// allowed events false". A rule removed meanwhile is not brought back.
 	// ErrNothingToChange, with nothing written or recorded, when the rule
-	// already is as asked. ErrInvalidArgument for the CEL or REMOVE policy, an
-	// expiry on a global rule, a group rule (Rudolph updates only its
-	// collection, SetRuleCollection), and a machine rule that has expired or
-	// is being removed. ErrNotFound when there is no such rule.
+	// already is as asked. ErrInvalidArgument for the REMOVE policy, the CEL
+	// policy without an expression, an expression with any other policy or
+	// one Santa would not compile, an expiry on a rule that is not a machine
+	// rule, and a machine rule that has expired or is being removed.
+	// ErrNotFound when there is no such rule. ErrCollectionNotKept when a
+	// group rule was changed and recorded but is no longer collecting.
 	UpdateRule(ctx context.Context, actor Actor, target RuleTarget, ruleType RuleType, identifier string, change RuleChange) error
 	// SetRuleCollection sets or clears CollectAllowedEvents on a global,
 	// machine or group rule, as rudolph rule update --collect-allowed-events

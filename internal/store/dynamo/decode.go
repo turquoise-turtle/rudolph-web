@@ -170,7 +170,7 @@ func DecodeGlobalClientMode(item map[string]types.AttributeValue) (store.ClientM
 
 // decodeStoredRule is DecodeRule with the rule's event detail button label and
 // notification app name, which the rule readers return so that an edit form
-// can show them and a rule removed and added again keeps them. DecodeRule
+// can show them and tell when they were changed. DecodeRule
 // itself is held by its test to the fields it has always returned.
 func decodeStoredRule(item map[string]types.AttributeValue, now time.Time) (store.Rule, error) {
 	rule, err := DecodeRule(item, now)

@@ -204,7 +204,7 @@ it, so a rule changed meanwhile is not overwritten unseen. */}}
   </label>{{end}}
   <button type="submit">Save changes</button>
 </form>
-<p class="hint">{{if eq .Target "group"}}A group rule is changed by removing it and adding it again with the new values.{{else}}The policy{{if eq .Target "machine"}}, the messages and the expiry{{else}} and the messages{{end}} are changed in place. A new description, the CEL policy or a new CEL expression is saved by removing the rule and adding it again with the new values.{{end}} Macs get the change at their next sync.</p>
+<p class="hint">The rule is changed in one write and stays in force throughout.{{if eq .Target "group"}} A group rule changed to a policy that does not allow stops collecting its allowed executions.{{end}} Macs get the change at their next sync.</p>
 {{end}}
 {{/* Turns collection of a rule's allowed executions on or off: off when it
 collects, else on. */}}

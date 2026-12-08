@@ -235,7 +235,7 @@ func CheckExisting(target store.RuleTarget, ruleType store.RuleType, identifier 
 	return Remove{Target: target, RuleType: rt, Identifier: identifier, SortKey: rules.RuleSortKeyFromTypeIdentifier(identifier, rt)}, nil
 }
 
-// Update is a checked change to an existing global or machine rule.
+// Update is a checked change to an existing rule.
 type Update struct {
 	Actor    string
 	Target   store.RuleTarget
@@ -249,23 +249,18 @@ type Update struct {
 	Change store.RuleChange
 }
 
-// CheckUpdate checks a change to an existing rule as rudolph rule update
-// does before it reads the rule: the actor, a global or machine target, a
-// policy a rule can be updated to, and an expiry only for a machine rule.
+// CheckUpdate checks a change to an existing rule before the rule is read:
+// the actor, the target, a policy a rule can have, and an expiry only for a
+// machine rule. What depends on the stored rule (a CEL expression and its
+// policy) is Apply's to check.
 func CheckUpdate(actor store.Actor, target store.RuleTarget, ruleType store.RuleType, identifier string, change store.RuleChange) (Update, error) {
 	rm, err := CheckRemove(actor, target, ruleType, identifier)
 	if err != nil {
 		return Update{}, err
 	}
-	if rm.Target.Kind == store.TargetGroup {
-		return Update{}, store.Invalid("only whether its allowed executions are collected can be updated on a group rule; anything else is changed by adding the rule again, which replaces it")
-	}
 	u := Update{Actor: rm.Actor, Target: rm.Target, RuleType: rm.RuleType, SortKey: rm.SortKey, Change: change}
 	if change.Policy != nil {
-		switch {
-		case *change.Policy == store.PolicyCEL:
-			return Update{}, store.Invalid("a rule cannot be updated to the CEL policy; remove it and add it again with a CEL expression")
-		case !slices.Contains(store.AddablePolicies, *change.Policy):
+		if !slices.Contains(store.AddablePolicies, *change.Policy) {
 			return Update{}, store.Invalid("a rule cannot be updated to the policy %q", *change.Policy)
 		}
 		if err := u.Policy.UnmarshalText([]byte(*change.Policy)); err != nil {
@@ -289,6 +284,8 @@ func CheckUpdate(actor store.Actor, target store.RuleTarget, ruleType store.Rule
 }
 
 // RuleFields are the parts of a stored rule an update can change.
+// Collecting is whether the rule's allowed executions are collected, which
+// an update only ever ends (see Apply).
 type RuleFields struct {
 	Policy                 store.Policy
 	CustomMessage          string
@@ -296,7 +293,9 @@ type RuleFields struct {
 	EventDetailButtonLabel string
 	NotificationAppName    string
 	CELExpr                string
+	Description            string
 	ExpiresAt              time.Time
+	Collecting             bool
 }
 
 // FieldsOf returns the parts of a rule an update can change.
@@ -304,7 +303,7 @@ func FieldsOf(r store.Rule) RuleFields {
 	return RuleFields{
 		Policy: r.Policy, CustomMessage: r.CustomMessage, CustomURL: r.CustomURL,
 		EventDetailButtonLabel: r.EventDetailButtonLabel, NotificationAppName: r.NotificationAppName,
-		CELExpr: r.CELExpr, ExpiresAt: r.ExpiresAt,
+		CELExpr: r.CELExpr, Description: r.Description, ExpiresAt: r.ExpiresAt, Collecting: r.CollectAllowedEvents,
 	}
 }
 
@@ -312,19 +311,27 @@ func FieldsOf(r store.Rule) RuleFields {
 type Applied struct {
 	Fields RuleFields
 	// PolicyChanged says the policy differs. Rewrite says something a policy
-	// update alone does not store differs (a message field or the expiry),
-	// so the whole row is written again, as the CLI does.
+	// update alone does not store differs (a message field, the description,
+	// a CEL expression or the expiry), so the whole row is written again.
 	PolicyChanged, Rewrite bool
-	// Changes is the end of the audit summary, as the CLI words it; empty
-	// when the rule already is as asked.
+	// Changes is the end of the audit summary; empty when the rule already
+	// is as asked.
 	Changes string
 }
 
-// Apply works out a rule's fields after change, exactly as rudolph rule
-// update does (Rudolph's internal/cli/rule/rule-update.go): a policy that
-// differs clears the CEL expression, and only what differs from the stored
-// rule counts as a change.
-func Apply(current RuleFields, change store.RuleChange) Applied {
+// Apply works out a rule's fields after change, as rudolph rule update does
+// for what it can change (Rudolph's internal/cli/rule/rule-update.go): a
+// policy that differs clears the CEL expression, and only what differs from
+// the stored rule counts as a change. The CLI changes neither a description
+// nor a CEL expression, so "CEL expression changed" and "description changed"
+// are this view's wording, in the CLI's style; the order of the parts is
+// fixed. groupRule says the rule is a group's: Rudolph flags only allowing
+// group rules, so one moved to any other policy stops collecting.
+//
+// It refuses, with ErrInvalidArgument, a CEL rule left without an
+// expression, an expression for a rule with another policy, and a new
+// expression Santa would not compile.
+func Apply(current RuleFields, change store.RuleChange, groupRule bool) (Applied, error) {
 	updated := current
 	var changes []string
 	policyChanged := change.Policy != nil && *change.Policy != current.Policy
@@ -334,7 +341,30 @@ func Apply(current RuleFields, change store.RuleChange) Applied {
 		updated.CELExpr = ""
 		changes = append(changes, fmt.Sprintf("policy was %s", current.Policy))
 	}
-	policyOnly := updated
+	if change.CELExpr != nil {
+		expr := strings.TrimSpace(*change.CELExpr)
+		switch {
+		case updated.Policy == store.PolicyCEL:
+			updated.CELExpr = expr
+		case expr != "":
+			return Applied{}, store.Invalid("only a rule with the CEL policy takes a CEL expression, not one with %s", updated.Policy)
+		}
+	}
+	celChanged := false
+	if updated.Policy == store.PolicyCEL {
+		if updated.CELExpr == "" {
+			return Applied{}, store.Invalid("a CEL rule needs an expression")
+		}
+		if celChanged = updated.CELExpr != current.CELExpr; celChanged {
+			// Santa refuses an expression it cannot compile and falls back to its
+			// default for the binary, so a bad one must never be written.
+			if err := santacel.Check(updated.CELExpr); err != nil {
+				return Applied{}, store.Invalid("the CEL expression is not valid: %v", err)
+			}
+			changes = append(changes, "CEL expression changed")
+		}
+	}
+	beforeOptions := updated
 	for _, f := range []struct {
 		to   *string
 		from *string
@@ -348,21 +378,30 @@ func Apply(current RuleFields, change store.RuleChange) Applied {
 			*f.to = *f.from
 		}
 	}
-	optionsChanged := updated != policyOnly
+	optionsChanged := updated != beforeOptions
 	if optionsChanged {
 		changes = append(changes, "rule options changed")
+	}
+	descriptionChanged := change.Description != nil && *change.Description != current.Description
+	if descriptionChanged {
+		updated.Description = *change.Description
+		changes = append(changes, "description changed")
 	}
 	expiryChanged := change.ExpiresAt != nil && !change.ExpiresAt.Equal(current.ExpiresAt)
 	if expiryChanged {
 		updated.ExpiresAt = *change.ExpiresAt
 		changes = append(changes, "expires "+ExpiryText(updated.ExpiresAt))
 	}
+	if groupRule && current.Collecting && !GroupRuleCollectable(updated.Policy) {
+		updated.Collecting = false
+		changes = append(changes, "collect allowed events false")
+	}
 	return Applied{
 		Fields:        updated,
 		PolicyChanged: policyChanged,
-		Rewrite:       optionsChanged || expiryChanged,
+		Rewrite:       celChanged || optionsChanged || descriptionChanged || expiryChanged,
 		Changes:       strings.Join(changes, ", "),
-	}
+	}, nil
 }
 
 // CheckFieldSizes refuses updated fields longer than Rudolph's limits, in

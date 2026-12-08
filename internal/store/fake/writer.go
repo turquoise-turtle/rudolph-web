@@ -624,7 +624,10 @@ func (s *Store) UpdateRule(_ context.Context, actor store.Actor, target store.Ru
 	case r.State == store.RuleStateRemoving:
 		return rudolphrules.RuleBeingRemoved()
 	}
-	applied := rudolphrules.Apply(rudolphrules.FieldsOf(r), u.Change)
+	applied, err := rudolphrules.Apply(rudolphrules.FieldsOf(r), u.Change, checked.Kind == store.TargetGroup)
+	if err != nil {
+		return err
+	}
 	if applied.Changes == "" {
 		return store.ErrNothingToChange
 	}
@@ -633,6 +636,7 @@ func (s *Store) UpdateRule(_ context.Context, actor store.Actor, target store.Ru
 	}
 	f := applied.Fields
 	r.Policy, r.CELExpr, r.ExpiresAt = f.Policy, f.CELExpr, f.ExpiresAt
+	r.Description, r.CollectAllowedEvents = f.Description, f.Collecting
 	r.CustomMessage, r.CustomURL, r.EventDetailButtonLabel, r.NotificationAppName = f.CustomMessage, f.CustomURL, f.EventDetailButtonLabel, f.NotificationAppName
 	rules[key] = r
 	s.recordAudit(u.Actor, store.ActionRuleUpdate, checked.AuditTarget(), rudolphrules.SummaryOf(r.RuleType, r.Identifier, r.Policy, applied.Changes))
