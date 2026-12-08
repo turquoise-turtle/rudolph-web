@@ -6,7 +6,7 @@ toolchain go1.27.3
 
 require (
 	cel.dev/cel-go v0.33.2
-	github.com/airbnb/rudolph v0.0.0-20261125121342-05f9516413e6
+	github.com/airbnb/rudolph v0.0.0-20261208211230-0a0238242244
 	github.com/antlr4-go/antlr/v4 v4.13.1
 	github.com/aws/aws-lambda-go v1.55.1
 	github.com/aws/aws-sdk-go-v2 v1.48.0
@@ -59,4 +59,4 @@ require (
 
 // Rudolph's module path is github.com/airbnb/rudolph; the web view uses the fork's commit with the audit trail and
 // web contract (docs/deploy.md, "Updating the Rudolph pin").
-replace github.com/airbnb/rudolph => github.com/turquoise-turtle/rudolph v0.0.0-20261126200442-07c5afcd3889
+replace github.com/airbnb/rudolph => github.com/turquoise-turtle/rudolph v0.0.0-20261208211230-0a0238242244
