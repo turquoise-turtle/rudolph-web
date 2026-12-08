@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	rudolphdynamodb "github.com/airbnb/rudolph/pkg/dynamodb"
@@ -58,8 +59,7 @@ func (s *Store) GetRule(ctx context.Context, target store.RuleTarget, ruleType s
 // internal/cli/rule/rule-update.go), and anything else writes the row again
 // whole with Rudolph's conditional replace, which keeps the row's other
 // attributes and does not bring back a rule removed meanwhile. A group rule
-// has no conditional replace in Rudolph; updateGroupRule says what that
-// costs.
+// is always written again whole, with Rudolph's groups.ReplaceRule.
 func (s *Store) UpdateRule(ctx context.Context, actor store.Actor, target store.RuleTarget, ruleType store.RuleType, identifier string, change store.RuleChange) error {
 	u, err := rudolphrules.CheckUpdate(actor, target, ruleType, identifier, change)
 	if err != nil {
@@ -74,9 +74,6 @@ func (s *Store) UpdateRule(ctx context.Context, actor store.Actor, target store.
 		return err
 	}
 	var summary string
-	// Set when the rule was written but is not as the change meant it; the
-	// write is recorded all the same.
-	var after error
 	switch u.Target.Kind {
 	case store.TargetMachine:
 		if u.Target.MachineID, err = s.storedMachineID(c, u.Target.MachineID); err != nil {
@@ -84,17 +81,14 @@ func (s *Store) UpdateRule(ctx context.Context, actor store.Actor, target store.
 		}
 		summary, err = s.updateMachineRule(c, u, identifier, now)
 	case store.TargetGroup:
-		summary, after, err = s.updateGroupRule(c, u)
+		summary, err = s.updateGroupRule(c, u)
 	default:
 		summary, err = s.updateGlobalRule(c, u, identifier)
 	}
 	if err != nil {
 		return err
 	}
-	if err := s.record(ctx, c, u.Actor, store.ActionRuleUpdate, u.Target.AuditTarget(), summary); err != nil {
-		return errors.Join(after, err)
-	}
-	return after
+	return s.record(ctx, c, u.Actor, store.ActionRuleUpdate, u.Target.AuditTarget(), summary)
 }
 
 func (s *Store) updateGlobalRule(c RudolphClient, u rudolphrules.Update, identifier string) (string, error) {
@@ -191,87 +185,58 @@ func (s *Store) updateMachineRule(c RudolphClient, u rudolphrules.Update, identi
 }
 
 // updateGroupRule writes a group's rule again whole with Rudolph's
-// groups.PutRule, the only write of a group rule that bumps the group's
-// RulesVersion, so that member Macs download the change. It returns the
-// audit summary and, when the rule was written but is no longer collecting
-// against the change's intent, store.ErrCollectionNotKept.
-//
-// PutRule falls short of the global and machine replaces in two ways, and
-// the bump it makes is built from unexported parts of Rudolph (the version
-// counter and its condition), so this view cannot assemble a transaction of
-// its own without copying Rudolph's storage layout:
-//
-//   - It writes the row without CollectAllowedEvents and takes the rule out
-//     of the collection index. A rule that was collecting and still allows
-//     is therefore flagged again with groups.SetCollectAllowedEvents, a
-//     second transaction. Between the two the rule's allowed executions are
-//     not stored, and if the second fails the rule stays changed and not
-//     collecting.
-//   - Its put is not conditional on the rule existing. The rule is read
-//     immediately before it, and nothing but checks in memory sits between
-//     that read and PutRule, but PutRule itself reads the registry, the
-//     group's rule keys and the collection index before its transaction. A
-//     rule removed in that moment (a few reads, tens of milliseconds) is
-//     written again by the edit. Only a conditional replace in Rudolph's
-//     groups package can close that.
-func (s *Store) updateGroupRule(c RudolphClient, u rudolphrules.Update) (summary string, after, err error) {
+// groups.ReplaceRule and returns the audit summary. The replace is one
+// transaction: the row, conditional on it still existing, the group's
+// RulesVersion bump, so that member Macs download the change, and the end of
+// collection when the new policy cannot collect. A rule removed at any
+// moment before that transaction is not written again.
+func (s *Store) updateGroupRule(c RudolphClient, u rudolphrules.Update) (string, error) {
 	group := u.Target.Group
 	row, err := groups.GetRule(c, group, u.SortKey)
 	if err != nil {
-		return "", nil, fmt.Errorf("dynamo: %w", err)
+		return "", fmt.Errorf("dynamo: %w", err)
 	}
 	if row == nil {
-		return "", nil, store.ErrNotFound
+		return "", store.ErrNotFound
 	}
 	applied, err := rudolphrules.Apply(storedFields(row.SantaRule, row.Description, 0, row.CollectAllowedEvents), u.Change, true)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	if applied.Changes == "" {
-		return "", nil, store.ErrNothingToChange
+		return "", store.ErrNothingToChange
 	}
 	updated, err := updatedRule(row.SantaRule, applied, u.Policy)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	if err := groups.ValidateRule(updated); err != nil {
-		return "", nil, store.Invalid("%v", err)
+		return "", store.Invalid("%v", err)
 	}
-	err = groups.PutRule(c, group, updated, applied.Fields.Description)
+	result, err := groups.ReplaceRule(c, group, u.SortKey, updated, applied.Fields.Description)
 	switch {
 	case err == nil:
-	case errors.Is(err, groups.ErrGroupNotFound):
-		return "", nil, store.ErrNotFound
+	case errors.Is(err, groups.ErrRuleGone), errors.Is(err, groups.ErrGroupNotFound):
+		return "", store.ErrNotFound
 	case errors.Is(err, groups.ErrRegistryChanged):
 		// Other writers kept moving the registry; nothing was written.
-		return "", nil, store.Invalid("the group's rules were being changed at the same time; try again")
+		return "", store.Invalid("the group's rules were being changed at the same time; try again")
 	default:
-		return "", nil, fmt.Errorf("dynamo: updating the group rule: %w", err)
+		return "", fmt.Errorf("dynamo: updating the group rule: %w", err)
 	}
 	changes := applied.Changes
-	if applied.Fields.Collecting && !s.collectAgain(c, group, u.SortKey) {
-		// The trail says what is stored, in the CLI's words for it.
-		changes += ", collect allowed events false"
-		after = store.ErrCollectionNotKept
+	// Rudolph decides from the row it read itself. Collection switched on
+	// between the read above and the replace is ended without Apply having
+	// seen it, and the trail must still say what is stored.
+	if result.CollectionEnded && !strings.HasSuffix(changes, collectionEnded) {
+		changes += ", " + collectionEnded
 	}
-	return rudolphrules.Summary(updated.RuleType, updated.Identifier, updated.Policy, changes), after, nil
+	return rudolphrules.Summary(updated.RuleType, updated.Identifier, updated.Policy, changes), nil
 }
 
-// collectAgain flags a group rule just written again, and reports whether
-// it is collecting. A failed call may still have been applied (a timeout
-// after DynamoDB took the write), so the row is read before the edit is
-// reported and recorded as having ended collection. When that read fails
-// too, the flag is unknown and is reported as off: the page then asks the
-// person to look.
-func (s *Store) collectAgain(c RudolphClient, group, sortKey string) bool {
-	err := groups.SetCollectAllowedEvents(c, group, sortKey, true)
-	if err == nil {
-		return true
-	}
-	s.log.Error("group rule changed but not collecting again", "group", group, "rule", sortKey, "err", err)
-	row, rerr := groups.GetRule(c, group, sortKey)
-	return rerr == nil && row != nil && row.CollectAllowedEvents
-}
+// collectionEnded is how a summary says a group rule stopped collecting, in
+// the CLI's words for it, as rudolphrules.Apply writes it.
+const collectionEnded = "collect allowed events false"
 
 // storedFields are the fields of a stored row an update can change;
 // expiresAfter is a machine rule's ExpiresAfter, 0 for none.

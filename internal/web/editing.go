@@ -421,15 +421,6 @@ func (s *server) editRule(w http.ResponseWriter, r *http.Request) {
 	case err == nil, errors.Is(err, store.ErrNothingToChange):
 		// A second click, or the same change made with the CLI meanwhile, leaves the rule as asked.
 		http.Redirect(w, r, back, http.StatusSeeOther)
-	case errors.Is(err, store.ErrCollectionNotKept):
-		s.log.Error("rule changed but no longer collecting", "path", r.URL.Path, "target", target.AuditTarget(), "type", ruleType, "identifier", identifier, "err", err)
-		msg := fmt.Sprintf("The %s rule %s was changed, but collecting its allowed executions could not be switched back on, so they are not being stored. Reload the page you came from and turn collection on again from the rule's Change fold.", ruleType, identifier)
-		if errors.Is(err, store.ErrNotAudited) {
-			msg += " The change could not be recorded in the audit trail either. Tell whoever looks after Rudolph."
-		} else {
-			msg += " The audit trail records the change as having ended collection."
-		}
-		s.renderError(w, r, http.StatusInternalServerError, msg)
 	case errors.Is(err, store.ErrNotAudited), errors.Is(err, store.ErrInvalidArgument), errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrUnavailable):
 		s.writeError(w, r, err, gone)
 	default:
