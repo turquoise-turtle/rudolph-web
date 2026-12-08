@@ -142,7 +142,7 @@ func TestSectionTabs_OnlyInTheirSection(t *testing.T) {
 
 func TestSectionTabs_NavbarEntriesUnchanged(t *testing.T) {
 	viewerWant := []string{"/machines", "/rules", "/groups", "/events", "/events/top-blocked", "/events/top-allowed", "/events/top-unknown", "/fleet"}
-	adminWant := append(append([]string(nil), viewerWant...), "/admin", "/admin/config", "/admin/audit")
+	adminWant := append(append([]string(nil), viewerWant...), "/admin", "/admin/config", "/admin/audit", "/admin/cli")
 	a := newApp(t, sectionTabsStore(), 10)
 	for _, path := range []string{"/rules", "/rules/cel", "/events", "/events/file-access"} {
 		_, body := a.viewerGet(t, path)

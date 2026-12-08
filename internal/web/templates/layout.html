@@ -24,7 +24,7 @@
     {{if .IsAdmin}}<a href="/admin"{{if eq .Nav "admin"}} aria-current="page"{{end}}>Admin</a>{{end}}
     {{if .IsAdmin}}<a href="/admin/config"{{if eq .Nav "config"}} aria-current="page"{{end}}>Settings</a>{{end}}
     {{if .IsAdmin}}<a href="/admin/audit"{{if eq .Nav "audit"}} aria-current="page"{{end}}>Audit</a>{{end}}
-    {{if .IsAdmin}}<a href="/admin/cli"{{if eq .Nav "cli"}} aria-current="page"{{else}} title="Useful CLI commands"{{end}}>CLI</a>{{end}}
+    {{if .IsAdmin}}<a href="/admin/cli"{{if eq .Nav "cli"}} aria-current="page"{{end}}>CLI</a>{{end}}
   </nav>
   {{if .User.Subject}}
   <div class="user">
