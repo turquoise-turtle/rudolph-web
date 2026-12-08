@@ -43,22 +43,27 @@ package dynamo_test
 //	}
 //
 // (reached by reflection here, so that the rest of this package compiles before they exist), and it takes group
-// targets: a group rule (the Macs in no group's included) is written again whole with Rudolph's groups.PutRule. So:
+// targets: a group rule (the Macs in no group's included) is written again whole with Rudolph's groups.ReplaceRule
+// (owner approved, 2026-12-09), one transaction conditional on the rule existing. So:
 //   - A global rule is written with Rudolph's globalrules.ReplaceGlobalRule (or its policy update, for a policy change
 //     alone): the rules feed gets the rewritten rule, never a REMOVE, and the row keeps CollectAllowedEvents and its
 //     place in the collection index's Global set.
 //   - A machine rule is written with machinerules.ReplaceMachineRule (or its policy update): the row stays in force
 //     (no DeleteOnNextSync, not REMOVE), keeps its expiry unless the change gives one, and keeps collection.
-//   - A group rule's write bumps the group's RulesVersion, so member Macs download it. groups.PutRule drops the
-//     collection flag and the index entry; an allowing rule (ALLOWLIST, ALLOWLIST_COMPILER) that was collecting is
-//     collecting again afterwards (groups.SetCollectAllowedEvents), a rule moved to any other policy is not, as
-//     Rudolph flags only allowing group rules, and the summary then ends "collect allowed events false".
+//   - A group rule's write bumps the group's RulesVersion, so member Macs download it. It is ONE TransactWriteItems
+//     call (the audit entry aside): an allowing rule (ALLOWLIST, ALLOWLIST_COMPILER) that was collecting keeps its
+//     flag and its index entry in that transaction, with no separate groups.SetCollectAllowedEvents afterwards, so
+//     there is no second write to fail and no store.ErrCollectionNotKept. A rule moved to any other policy stops
+//     collecting in the same transaction, as Rudolph flags only allowing group rules, and the summary then ends
+//     "collect allowed events false". A group rule removed at any moment during the edit, even between Rudolph's
+//     reads and its transaction, is not written again: store.ErrNotFound, nothing recorded.
 //   - Still one rule.update, never rule.remove or rule.add. Summaries add "CEL expression changed" (after "policy
 //     was"; only when the new rule has an expression that differs) and "description changed" (after "rule options
 //     changed", before "expires").
 //   - A rule removed since it was read is not brought back: store.ErrNotFound, nothing written.
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"slices"
@@ -638,5 +643,132 @@ func TestWriter_UpdateRule_GroupRuleInOneWrite(t *testing.T) {
 	}
 	if n := len(auditTrail(t, st)); n != 10 {
 		t.Errorf("%d audit entries, want 10 (the rule.remove the last)", n)
+	}
+}
+
+// setUpCollectingGroupRule adds an ALLOWLIST rule for writerSHA to a new group "editors" and turns collection on.
+func setUpCollectingGroupRule(t *testing.T) (*dynamo.Store, store.RuleTarget) {
+	t.Helper()
+	st := newStore(t)
+	if _, err := st.CreateGroup(ctx, writerActor, "editors", "", true); err != nil {
+		t.Fatal(err)
+	}
+	editors := store.RuleTarget{Kind: store.TargetGroup, Group: "editors"}
+	if err := st.AddRule(ctx, writerActor, editors, store.NewRule{RuleType: store.RuleTypeBinary, Identifier: writerSHA, Policy: store.PolicyAllowlist,
+		CustomMessage: "Team msg", Description: "team tool"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetRuleCollection(ctx, writerActor, editors, store.RuleTypeBinary, writerSHA, true); err != nil {
+		t.Fatal(err)
+	}
+	return st, editors
+}
+
+func TestWriter_UpdateRule_GroupRuleEditIsOneTransaction(t *testing.T) {
+	st, editors := setUpCollectingGroupRule(t)
+	key := "Binary#" + writerSHA
+	entries := len(auditTrail(t, st))
+	oneTransaction := func(what string, change store.RuleChange, collecting bool, summary string) {
+		t.Helper()
+		version := rulesVersionOf(t, "editors")
+		ddblocal.ResetCounts()
+		if err := st.UpdateRule(ctx, writerActor, editors, store.RuleTypeBinary, writerSHA, change); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		c := ddblocal.Counts()
+		// The one PutItem is the audit entry.
+		if c["TransactWriteItems"] != 1 || c["UpdateItem"] != 0 || c["DeleteItem"] != 0 || c["BatchWriteItem"] != 0 || c["PutItem"] != 1 {
+			t.Errorf("%s made %v; want one TransactWriteItems call for the rule (no separate collection write) and the audit PutItem", what, c)
+		}
+		if got := rulesVersionOf(t, "editors"); got <= version {
+			t.Errorf("after %s editors' RulesVersion is %d, was %d", what, got, version)
+		}
+		r, ok := groupRule(t, st, "editors")
+		if !ok {
+			t.Fatalf("after %s editors has no rule %s", what, writerSHA)
+		}
+		if r.CollectAllowedEvents != collecting || slices.Contains(collectionIndex(t, "Group#editors"), key) != collecting {
+			t.Errorf("after %s the rule collects %v and the index Group#editors is %v; want collecting %v in both", what, r.CollectAllowedEvents, collectionIndex(t, "Group#editors"), collecting)
+		}
+		entries++
+		lastUpdate(t, st, entries, "group:editors", summary)
+	}
+
+	oneTransaction("a message update", store.RuleChange{CustomMessage: ptr("Team approved")}, true,
+		"BINARY rule "+writerSHA+" ALLOWLIST, rule options changed")
+	oneTransaction("a change to ALLOWLIST_COMPILER", store.RuleChange{Policy: ptr(store.PolicyAllowlistCompiler)}, true,
+		"BINARY rule "+writerSHA+" ALLOWLIST_COMPILER, policy was ALLOWLIST")
+	oneTransaction("a description update", withString(t, store.RuleChange{}, "Description", "team tools"), true,
+		"BINARY rule "+writerSHA+" ALLOWLIST_COMPILER, description changed")
+	oneTransaction("a change to BLOCKLIST", store.RuleChange{Policy: ptr(store.PolicyBlocklist)}, false,
+		"BINARY rule "+writerSHA+" BLOCKLIST, policy was ALLOWLIST_COMPILER, collect allowed events false")
+	if r, _ := groupRule(t, st, "editors"); r.CustomMessage != "Team approved" || r.Description != "team tools" {
+		t.Errorf("after the edits the rule is %+v; want the message and description kept", r)
+	}
+}
+
+func TestWriter_UpdateRule_GroupRuleCollectingMovedToCELIsOneTransaction(t *testing.T) {
+	st, editors := setUpCollectingGroupRule(t)
+	expr := "args.exists(a, a == '--force') ? BLOCKLIST : ALLOWLIST"
+	entries := len(auditTrail(t, st))
+	ddblocal.ResetCounts()
+	if err := st.UpdateRule(ctx, writerActor, editors, store.RuleTypeBinary, writerSHA, withString(t, store.RuleChange{Policy: ptr(store.PolicyCEL)}, "CELExpr", expr)); err != nil {
+		t.Fatal(err)
+	}
+	if c := ddblocal.Counts(); c["TransactWriteItems"] != 1 || c["UpdateItem"] != 0 {
+		t.Errorf("a change to CEL made %v; want one TransactWriteItems call", c)
+	}
+	if r, _ := groupRule(t, st, "editors"); r.Policy != store.PolicyCEL || r.CollectAllowedEvents || slices.Contains(collectionIndex(t, "Group#editors"), "Binary#"+writerSHA) {
+		t.Errorf("after a change to CEL the rule is %+v and the index Group#editors %v; want CEL and not collecting in either", r, collectionIndex(t, "Group#editors"))
+	}
+	lastUpdate(t, st, entries+1, "group:editors", "BINARY rule "+writerSHA+" CEL, policy was ALLOWLIST, CEL expression changed, collect allowed events false")
+}
+
+// The rule is removed after UpdateRule and Rudolph have read it and before the write's transaction runs. Only a write
+// conditional on the rule existing refuses it there.
+func TestWriter_UpdateRule_GroupRuleRemovedDuringTheEditIsNotRecreated(t *testing.T) {
+	st, editors := setUpCollectingGroupRule(t)
+	entries := len(auditTrail(t, st))
+	version := rulesVersionOf(t, "editors")
+	pause := ddblocal.PauseFirst(t, func(c *ddblocal.Call) bool {
+		return c.Op == "TransactWriteItems" && strings.Contains(c.InputJSON(), "GroupRules#editors")
+	})
+	done := make(chan error, 1)
+	go func() {
+		done <- st.UpdateRule(ctx, writerActor, editors, store.RuleTypeBinary, writerSHA, store.RuleChange{CustomMessage: ptr("meanwhile")})
+	}()
+	select {
+	case <-pause.Reached:
+	case err := <-done:
+		t.Fatalf("UpdateRule returned %v before writing the rule", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("UpdateRule made no transaction")
+	}
+	if _, err := ddblocal.Raw(t).DeleteItem(context.Background(), &awsdynamodb.DeleteItemInput{
+		TableName: aws.String(ddblocal.TableName),
+		Key: map[string]types.AttributeValue{
+			"PK": &types.AttributeValueMemberS{Value: "GroupRules#editors"}, "SK": &types.AttributeValueMemberS{Value: "Binary#" + writerSHA},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pause.Release()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("UpdateRule did not return")
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("an edit of a group rule removed during it: %v, want ErrNotFound", err)
+	}
+	if r, ok := groupRule(t, st, "editors"); ok {
+		t.Errorf("the edit wrote the removed group rule again: %+v", r)
+	}
+	if got := rulesVersionOf(t, "editors"); got != version {
+		t.Errorf("a refused edit moved editors' RulesVersion from %d to %d", version, got)
+	}
+	if n := len(auditTrail(t, st)); n != entries {
+		t.Errorf("%d audit entries after a refused edit, want %d: nothing is recorded", n, entries)
 	}
 }

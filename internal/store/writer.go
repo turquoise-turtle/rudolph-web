@@ -72,12 +72,6 @@ const (
 	auditTargetUngroupedGroup = "ungrouped"
 )
 
-// ErrCollectionNotKept is UpdateRule's error when a group rule was changed
-// but collection of its allowed executions, which Rudolph's write of a group
-// rule switches off, could not be switched back on. The change stands and is
-// recorded as having ended collection.
-var ErrCollectionNotKept = errors.New("store: the rule was changed but collecting its allowed executions could not be switched back on")
-
 // ErrNothingToChange is the refusal of a change that is already in place or
 // asks for nothing: UpdateGroup when the group already has the description and
 // reported membership asked for, SetRuleCollection when the rule is already
@@ -239,8 +233,7 @@ type Writer interface {
 	// policy without an expression, an expression with any other policy or
 	// one Santa would not compile, an expiry on a rule that is not a machine
 	// rule, and a machine rule that has expired or is being removed.
-	// ErrNotFound when there is no such rule. ErrCollectionNotKept when a
-	// group rule was changed and recorded but is no longer collecting.
+	// ErrNotFound when there is no such rule.
 	UpdateRule(ctx context.Context, actor Actor, target RuleTarget, ruleType RuleType, identifier string, change RuleChange) error
 	// SetRuleCollection sets or clears CollectAllowedEvents on a global,
 	// machine or group rule, as rudolph rule update --collect-allowed-events
