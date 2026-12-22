@@ -16,6 +16,7 @@
 <tr><td><code>target.secure_signing_time</code></td><td>timestamp</td><td>When Apple's timestamp server says it was signed, which the signer cannot change. Test with <code>has(target.secure_signing_time)</code> first.</td></tr>
 <tr><td><code>args</code></td><td>list of strings</td><td>The arguments, starting with the command as it was run (<code>args[0]</code>).</td></tr>
 <tr><td><code>envs</code></td><td>map of strings</td><td>The environment variables. <code>envs['NAME']</code> is an error when NAME is not set, so test <code>'NAME' in envs</code> first.</td></tr>
+<tr><td><code>env_values</code></td><td>map of lists of strings</td><td>Every value of each environment variable, in order: a name set more than once has each of its values, and a name given without <code>=</code> an empty list. Use it where a repeated variable matters, such as <code>has(env_values.NAME) &amp;&amp; env_values.NAME == ['value']</code>, and test <code>has(env_values.NAME)</code> first. It needs Santa 2026.11: a rule that reads it is saved with a note about older Macs, which cannot compile it.</td></tr>
 <tr><td><code>euid</code></td><td>int</td><td>The effective user ID: 0 is root, as with <code>sudo</code>.</td></tr>
 <tr><td><code>cwd</code></td><td>string</td><td>The working directory.</td></tr>
 <tr><td><code>path</code></td><td>string</td><td>The path of the binary being run.</td></tr>
@@ -28,7 +29,7 @@
 <p>Workshop, North Pole Security's commercial sync server, sends rules with CEL v2, which adds <code>ancestors</code> (the processes that started this one), <code>fds</code> (its open file descriptors) and the <code>FD_TYPE_</code> values, <code>target.entitlements</code>, the policies <code>REQUIRE_TOUCHID</code>, <code>REQUIRE_TOUCHID_ONLY</code>, <code>SEATBELT</code> and <code>AUDIT</code>, and the functions <code>today()</code>, <code>now()</code>, <code>days()</code>, <code>weekdays()</code>, <code>policy_for_range()</code>, <code>kill_on_expiry()</code>, <code>require_touchid_with_cooldown_minutes()</code> and <code>require_touchid_only_with_cooldown_minutes()</code>. Rules from Rudolph cannot use any of them, and an expression that does is refused.</p>
 
 <h2 id="caching">Caching</h2>
-<p>Santa normally caches its decision for a binary until the binary or the rules change. When an expression reads only <code>target</code>, its answer is the same every time the binary runs, so Santa caches it. Once it reads <code>args</code>, <code>envs</code>, <code>euid</code>, <code>cwd</code> or <code>path</code>, Santa evaluates it again on every execution, which costs a little each time the binary runs: keep such rules to the binaries that need them.</p>
+<p>Santa normally caches its decision for a binary until the binary or the rules change. When an expression reads only <code>target</code>, its answer is the same every time the binary runs, so Santa caches it. Once it reads <code>args</code>, <code>envs</code>, <code>env_values</code>, <code>euid</code>, <code>cwd</code> or <code>path</code>, Santa evaluates it again on every execution, which costs a little each time the binary runs: keep such rules to the binaries that need them.</p>
 
 <h2 id="try">Try an expression</h2>
 <form class="cel-try" method="get" action="/rules/cel#try">
@@ -44,7 +45,7 @@
   <label>args <span class="hint">(arguments, one per line, the command first)</span>
     <textarea name="args" rows="4" cols="36" autocomplete="off" spellcheck="false">{{verbatim .Try.Args}}</textarea>
   </label>
-  <label>envs <span class="hint">(environment, NAME=value, one per line)</span>
+  <label>envs <span class="hint">(environment, NAME=value, one per line; env_values gets every line's value, in order)</span>
     <textarea name="envs" rows="4" cols="36" autocomplete="off" spellcheck="false">{{verbatim .Try.Envs}}</textarea>
   </label>
   <label>euid <span class="hint">(empty is 0, root)</span>
@@ -74,8 +75,9 @@
 <button type="submit">Try</button>
 </form>
 {{if .Try.Tried}}
-<p class="cel-answer" data-outcome="{{.Try.Outcome}}">{{if .Try.SampleError}}Not tried: <output class="cel-error">{{lines .Try.SampleError}}</output>{{else if and .Try.Error .Try.Compiled}}Santa can compile this, but it failed on this sample execution: <output class="cel-error">{{lines .Try.Error}}</output>{{else if .Try.Error}}Santa would not apply this: <output class="cel-error">{{lines .Try.Error}}</output>{{else}}Santa would apply <output class="cel-result">{{.Try.Result}}</output>, and the result is <output class="cel-cache">{{if .Try.Cacheable}}cached{{else}}not cached{{end}}</output>: the expression reads {{if .Try.Cacheable}}only <code>target</code>{{else}}<code>args</code>, <code>envs</code>, <code>euid</code>, <code>cwd</code> or <code>path</code>{{end}} (<a href="#caching">caching</a>).{{end}}</p>
+<p class="cel-answer" data-outcome="{{.Try.Outcome}}">{{if .Try.SampleError}}Not tried: <output class="cel-error">{{lines .Try.SampleError}}</output>{{else if and .Try.Error .Try.Compiled}}Santa can compile this, but it failed on this sample execution: <output class="cel-error">{{lines .Try.Error}}</output>{{else if .Try.Error}}Santa would not apply this: <output class="cel-error">{{lines .Try.Error}}</output>{{else}}Santa would apply <output class="cel-result">{{.Try.Result}}</output>, and the result is <output class="cel-cache">{{if .Try.Cacheable}}cached{{else}}not cached{{end}}</output>: the expression reads {{if .Try.Cacheable}}only <code>target</code>{{else if .Try.Warnings}}<code>env_values</code>, which like <code>args</code>, <code>envs</code>, <code>euid</code>, <code>cwd</code> and <code>path</code> differs from one execution to the next{{else}}<code>args</code>, <code>envs</code>, <code>euid</code>, <code>cwd</code> or <code>path</code>{{end}} (<a href="#caching">caching</a>).{{end}}</p>
 {{if not (or .Try.SampleError .Try.Error)}}<p class="hint cel-scope">This is the answer for a program the rule covers{{with .Try.SigningID}}, here one with signing ID <code>{{.}}</code>{{else}}{{with .Try.TeamID}}, here one with team ID <code>{{.}}</code>{{end}}{{end}}. Santa runs the expression only for programs that match the rule's identifier (the binary, signing ID, team ID or certificate the rule is for), so it never touches any other program, whatever its arguments.</p>
+{{end}}{{range .Try.Warnings}}<p class="cel-warning">{{.}}</p>
 {{end}}{{range .Try.Where}}<pre class="cel-where">{{.Line}}
 {{.Caret}}</pre>
 {{end}}{{if and .Try.Error .Try.Compiled}}<p class="hint">An expression that fails while it runs on a Mac decides nothing: Santa goes on to the binary's other rules and then its client mode, or blocks it on a Mac set to fail closed.</p>
