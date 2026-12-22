@@ -6,6 +6,10 @@
 // UNSPECIFIED as ints, and cel-cpp's standard library with its strings
 // extension. An expression Santa cannot compile is not applied at all, so the
 // web view refuses one before it is written.
+//
+// The one exception is env_values, which Santa has from 2026.11: an
+// expression reading it is accepted, since current Macs compile it, and
+// Warnings says what an older Mac does with the rule.
 package santacel
 
 import (
@@ -28,6 +32,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
+	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -42,9 +47,13 @@ type Context struct {
 	SecureSigningTime time.Time
 	Args              []string
 	Envs              map[string]string
-	EUID              int
-	CWD               string
-	Path              string
+	// EnvValues is env_values: every value of each environment variable, in
+	// order. Santa fills it separately from envs, so neither is derived from
+	// the other here.
+	EnvValues map[string][]string
+	EUID      int
+	CWD       string
+	Path      string
 }
 
 // returnValues are santa.cel.v1.ReturnValue but UNSPECIFIED, which Santa does
@@ -90,11 +99,14 @@ var celGoOnlyOverloads = map[string]string{"strings_quote": "strings.quote"}
 // contextVariables are the execution context's variables besides target:
 // reading any of them makes Santa's result specific to one execution, so it
 // is not cached.
-var contextVariables = map[string]bool{"args": true, "envs": true, "euid": true, "cwd": true, "path": true}
+var contextVariables = map[string]bool{"args": true, "envs": true, "env_values": true, "euid": true, "cwd": true, "path": true}
+
+// envValues is the variable Santa added in 2026.11; see Warnings.
+const envValues = "env_values"
 
 // Santa compiles with the generated descriptor pool of its santa.cel.v1
 // protos; this is the same file built by hand, so the repo needs no protoc.
-// Field numbers and names are those of northpolesec/protos 68fc3ca.
+// Field numbers and names are those of northpolesec/protos 8ec6454 (Santa 2026.11).
 var (
 	executionContext protoreflect.MessageDescriptor
 	executableFile   protoreflect.MessageDescriptor
@@ -108,10 +120,28 @@ func init() {
 	}
 	executionContext = file.Messages().ByName("ExecutionContext")
 	executableFile = file.Messages().ByName("ExecutableFile")
-	opts := []cel.EnvOption{
-		cel.TypeDescs(file),
-		cel.DeclareContextProto(executionContext),
-		ext.Strings(),
+	opts := []cel.EnvOption{cel.TypeDescs(file), ext.Strings()}
+	// Santa declares each ExecutionContext field as a variable of the field's
+	// own type, but env_values as map(string, list(string)) where the proto
+	// has map(string, list(dyn)) (Source/common/cel/ActivationImpl.h), so a
+	// comparison of a value with a number fails to compile. cel-go refuses a
+	// second declaration on top of DeclareContextProto, hence one by one.
+	protoTypes, err := cel.NewEnv(cel.TypeDescs(file))
+	if err != nil {
+		panic(fmt.Sprintf("santacel: reading the santa.cel.v1 types: %v", err))
+	}
+	fields := executionContext.Fields()
+	for i := range fields.Len() {
+		name := string(fields.Get(i).Name())
+		if name == envValues {
+			opts = append(opts, cel.Variable(name, cel.MapType(cel.StringType, cel.ListType(cel.StringType))))
+			continue
+		}
+		ft, ok := protoTypes.CELTypeProvider().FindStructFieldType(string(executionContext.FullName()), name)
+		if !ok {
+			panic(fmt.Sprintf("santacel: no type for ExecutionContext.%s", name))
+		}
+		opts = append(opts, cel.Variable(name, ft.Type))
 	}
 	for _, name := range Policies {
 		opts = append(opts, cel.Constant(name, cel.IntType, types.Int(returnValues[name])))
@@ -166,7 +196,7 @@ func v1File() *descriptorpb.FileDescriptorProto {
 		Name:       proto.String("santa/cel/v1.proto"),
 		Package:    proto.String("santa.cel.v1"),
 		Syntax:     proto.String("proto3"),
-		Dependency: []string{"google/protobuf/timestamp.proto"},
+		Dependency: []string{"google/protobuf/struct.proto", "google/protobuf/timestamp.proto"},
 		EnumType:   []*descriptorpb.EnumDescriptorProto{returnValue},
 		MessageType: []*descriptorpb.DescriptorProto{
 			{
@@ -178,16 +208,30 @@ func v1File() *descriptorpb.FileDescriptorProto {
 					field("euid", 4, i32, "", false),
 					field("cwd", 5, str, "", false),
 					field("path", 8, str, "", false),
+					field(envValues, 10, msg, ".santa.cel.v1.ExecutionContext.EnvValuesEntry", true),
 				},
-				NestedType: []*descriptorpb.DescriptorProto{{
-					Name: proto.String("EnvsEntry"),
-					Field: []*descriptorpb.FieldDescriptorProto{
-						field("key", 1, str, "", false),
-						field("value", 2, str, "", false),
+				NestedType: []*descriptorpb.DescriptorProto{
+					{
+						Name: proto.String("EnvsEntry"),
+						Field: []*descriptorpb.FieldDescriptorProto{
+							field("key", 1, str, "", false),
+							field("value", 2, str, "", false),
+						},
+						Options: &descriptorpb.MessageOptions{MapEntry: proto.Bool(true)},
 					},
-					Options: &descriptorpb.MessageOptions{MapEntry: proto.Bool(true)},
-				}},
-				ReservedRange: []*descriptorpb.DescriptorProto_ReservedRange{{Start: proto.Int32(6), End: proto.Int32(8)}},
+					{
+						Name: proto.String("EnvValuesEntry"),
+						Field: []*descriptorpb.FieldDescriptorProto{
+							field("key", 1, str, "", false),
+							field("value", 2, msg, ".google.protobuf.ListValue", false),
+						},
+						Options: &descriptorpb.MessageOptions{MapEntry: proto.Bool(true)},
+					},
+				},
+				ReservedRange: []*descriptorpb.DescriptorProto_ReservedRange{
+					{Start: proto.Int32(6), End: proto.Int32(8)},
+					{Start: proto.Int32(9), End: proto.Int32(10)},
+				},
 			},
 			{
 				Name: proto.String("ExecutableFile"),
@@ -405,8 +449,8 @@ func walk(e ast.Expr, bound []string, visit func(ast.Expr, []string)) {
 }
 
 // Cacheable reports whether Santa may cache the expression's result for the
-// binary: only when it reads nothing but target, since args, envs, euid, cwd
-// and path differ from one execution to the next. Santa decides on what an
+// binary: only when it reads nothing but target, since args, envs,
+// env_values, euid, cwd and path differ from one execution to the next. Santa decides on what an
 // evaluation actually read, so an expression that reads them only on some
 // branches is cached when it did not; this answers for every execution.
 func Cacheable(expr string) (bool, error) {
@@ -425,6 +469,46 @@ func cacheable(checked *cel.Ast) bool {
 		}
 	})
 	return cacheable
+}
+
+// envValuesWarning is what an admin needs to know before relying on a rule
+// that reads env_values. Santa compiles a CEL rule when a sync delivers it and
+// skips one it cannot compile, storing the sync's other rules (2026.8 and
+// 2026.11, Source/santad/DataLayer/SNTRuleTable.mm, addExecutionRules).
+// Rudolph sends a Mac its own and its groups' rules on every sync, but a
+// global rule only from the rules feed, when the rule is written, or in a
+// clean sync, which it also forces 7 to 17 days after the Mac's last one
+// (internal/handlers/ruledownload/machine_sync.go and feed_sync.go,
+// internal/handlers/preflight/clean_sync.go): upgrading Santa does not by
+// itself bring a skipped global rule back.
+const envValuesWarning = "env_values needs Santa 2026.11: an older Mac skips this rule when it syncs and keeps any earlier version of it. " +
+	"After that Mac is upgraded, a rule for one Mac or a group arrives at its next sync, but a global rule only when the rule next changes or at the Mac's next clean sync " +
+	"(every 7 to 17 days, or sooner with 'Request a clean sync' on the Mac's page)."
+
+// Warnings lists what to tell the person about an expression Check accepts
+// that does not stop it being saved: today only that it reads env_values. It
+// is nil for any other expression, and for one that does not parse. A
+// comprehension variable or a string that shares the name reads nothing.
+func Warnings(expr string) []string {
+	// Rule pages ask for every CEL rule they list, and nearly none uses the
+	// name: parsing is kept for those that might.
+	if !strings.Contains(expr, envValues) {
+		return nil
+	}
+	parsed, err := parse(expr)
+	if err != nil {
+		return nil
+	}
+	reads := false
+	walk(parsed.NativeRep().Expr(), nil, func(e ast.Expr, bound []string) {
+		if e.Kind() == ast.IdentKind && e.AsIdent() == envValues && !slices.Contains(bound, envValues) {
+			reads = true
+		}
+	})
+	if !reads {
+		return nil
+	}
+	return []string{envValuesWarning}
 }
 
 // costLimit bounds an evaluation from the try form, which anyone signed in
@@ -549,6 +633,14 @@ func (c Context) message() proto.Message {
 	envs := m.Mutable(fields.ByName("envs")).Map()
 	for k, v := range c.Envs {
 		envs.Set(protoreflect.ValueOfString(k).MapKey(), protoreflect.ValueOfString(v))
+	}
+	envValuesMap := m.Mutable(fields.ByName(envValues)).Map()
+	for k, values := range c.EnvValues {
+		list := &structpb.ListValue{}
+		for _, v := range values {
+			list.Values = append(list.Values, structpb.NewStringValue(v))
+		}
+		envValuesMap.Set(protoreflect.ValueOfString(k).MapKey(), protoreflect.ValueOfMessage(list.ProtoReflect()))
 	}
 	m.Set(fields.ByName("euid"), protoreflect.ValueOfInt32(int32(c.EUID)))
 	m.Set(fields.ByName("cwd"), protoreflect.ValueOfString(c.CWD))

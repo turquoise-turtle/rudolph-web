@@ -109,6 +109,8 @@ button.danger { color: var(--block); border: 1px solid var(--block); background:
 .cel-where { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; margin: 4px 0 8px; padding: 4px 10px; overflow-x: auto; }
 .cel-error { color: var(--block); white-space: pre-wrap; }
 code.cel { white-space: pre-wrap; }
+/* A note under an expression that is saved all the same: on a line of its own in a rule's row, in the colour the other warnings use. */
+.cel-warning { display: block; max-width: 120ch; margin: 4px 0; color: var(--block); font-size: 12px; }
 .cel-example { margin: 12px 0 20px; }
 .cel-example h3 { font-size: 14px; margin: 0 0 4px; }
 .boundary td { color: var(--muted); font-size: 12px; text-align: center; }

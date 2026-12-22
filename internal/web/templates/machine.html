@@ -147,7 +147,7 @@
 <tr>
   <td>{{.RuleType}}</td>
   <td>{{.Policy}}</td>
-  <td><code>{{.Identifier}}</code>{{with .CELExpr}}<br><code class="cel">{{lines .}}</code>{{end}}</td>
+  <td><code>{{.Identifier}}</code>{{with .CELExpr}}<br><code class="cel">{{lines .}}</code>{{template "celwarnings" .}}{{end}}</td>
   <td>{{.Description}}</td>
   <td>{{with .State}}{{.}}{{else}}—{{end}}</td>
   <td>{{.OnThisMac}}</td>
@@ -196,7 +196,7 @@
 <tr data-row>
   <td>{{.RuleType}}</td>
   <td>{{.Policy}}</td>
-  <td><code>{{.Identifier}}</code>{{with .CELExpr}}<br><code class="cel">{{lines .}}</code>{{end}}</td>
+  <td><code>{{.Identifier}}</code>{{with .CELExpr}}<br><code class="cel">{{lines .}}</code>{{template "celwarnings" .}}{{end}}</td>
   <td>{{.CustomMessage}}</td>
   <td>{{.Description}}</td>
   <td>{{template "time" .ExpiresAt}}</td>

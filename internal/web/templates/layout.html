@@ -61,12 +61,13 @@ the script adds the viewer's own zone in the browser. Zero shows a dash. */}}
 {{define "fleetnotcomputed"}}<p>The fleet lists have not been computed yet. Rudolph's fleet job builds them once a day; check again after its first run.</p>{{end}}
 {{/* Every field of one rule, for a search result: the rule tables leave out the event detail button label and the
 notification app name, and fold the URL under the message. */}}
+{{define "celwarnings"}}{{range celWarnings .}}<span class="cel-warning">{{.}}</span>{{end}}{{end}}
 {{define "rulefields"}}
 <dl class="rule-fields">
   <dt>Type</dt><dd>{{.RuleType}}</dd>
   <dt>Policy</dt><dd>{{.Policy}}</dd>
   <dt>Identifier</dt><dd><code>{{.Identifier}}</code></dd>
-  <dt>CEL expression</dt><dd>{{with .CELExpr}}<code class="cel">{{lines .}}</code>{{else}}—{{end}}</dd>
+  <dt>CEL expression</dt><dd>{{with .CELExpr}}<code class="cel">{{lines .}}</code>{{template "celwarnings" .}}{{else}}—{{end}}</dd>
   <dt>Custom message</dt><dd>{{orDash .CustomMessage}}</dd>
   <dt>Custom URL</dt><dd>{{orDash .CustomURL}}</dd>
   <dt>Event detail button label</dt><dd>{{orDash .EventDetailButtonLabel}}</dd>

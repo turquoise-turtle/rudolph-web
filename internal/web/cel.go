@@ -41,6 +41,10 @@ type celTry struct {
 	SampleError string
 	Error       string
 	Compiled    bool
+	// Warnings are santacel.Warnings for an expression Santa can compile.
+	// Today the only one is about env_values, so the answer also takes a
+	// warning to mean the expression reads it.
+	Warnings []string
 	// Where shows the places a compile error names, in the expression.
 	Where []celWhere
 	// AddURL is the add-rule page pre-filled with the sample's signing ID and
@@ -224,9 +228,12 @@ func (t *celTry) evaluate() string {
 			return "each environment line must be NAME=value"
 		}
 		if c.Envs == nil {
-			c.Envs = map[string]string{}
+			c.Envs, c.EnvValues = map[string]string{}, map[string][]string{}
 		}
 		c.Envs[k] = v
+		// The form has one environment box, so a name given twice shows what
+		// env_values is for: it keeps both values where envs has one.
+		c.EnvValues[k] = append(c.EnvValues[k], v)
 	}
 	var ok bool
 	if c.SigningTime, ok = sampleTime(t.SigningTime); !ok {
@@ -237,6 +244,10 @@ func (t *celTry) evaluate() string {
 	}
 
 	result, cacheable, compiled, err := santacel.TryCompiled(t.Expr, c)
+	if err == nil || compiled {
+		// Also when it only failed on this sample: the rule would be saved.
+		t.Warnings = santacel.Warnings(t.Expr)
+	}
 	if err != nil {
 		t.Error, t.Compiled = err.Error(), compiled
 		t.Where = whereInExpr(t.Expr, santacel.Positions(err))

@@ -22,6 +22,7 @@ import (
 	"github.com/turquoise-turtle/rudolph-web/internal/auth"
 	"github.com/turquoise-turtle/rudolph-web/internal/clicmd"
 	"github.com/turquoise-turtle/rudolph-web/internal/macmodels"
+	"github.com/turquoise-turtle/rudolph-web/internal/santacel"
 	"github.com/turquoise-turtle/rudolph-web/internal/store"
 )
 
@@ -504,6 +505,8 @@ var funcs = template.FuncMap{
 	"fileAccessEventsForMachineURL": func(id string) string {
 		return "/events/file-access?" + url.Values{"machine": {id}}.Encode()
 	},
+	// What to tell an admin about a stored CEL expression that Santa compiles (env_values on older Macs).
+	"celWarnings":     santacel.Warnings,
 	"legacySanta":     store.LegacySantaVersion,
 	"modelName":       macmodels.Name,
 	"groupURL":        groupURL,
